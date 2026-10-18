@@ -34,23 +34,29 @@ class Incidents
         'mantenimiento' => 'Mantenimiento', 'otro' => 'Otro'];
     private const CODE_RE = '/^INC-\d{4}-\d{3,5}$/';
 
-    /** Vuelca al eventlog lo que el formulario dejó en settings['pending']. Devuelve mensajes para la vista. */
+    /**
+     * Vuelca al eventlog lo que el formulario dejó en settings['pending'].
+     * Devuelve ['messages' => errores, 'old' => lo enviado si hubo error (para no perder lo escrito)].
+     */
     public static function flushPending(): array
     {
+        $out = ['messages' => [], 'old' => null];
         $user = auth()->user();
         $plugin = Plugin::where('plugin_name', 'Bitacora')->first();
         $pending = $plugin?->settings['pending'] ?? [];
         if (! $plugin || ! $pending || ! $user || ! $user->can('plugin.admin')) {
-            return [];
+            return $out;
         }
-        $msgs = [];
         foreach ((array) $pending as $p) {
-            $msgs[] = self::apply((array) $p);
+            if ($err = self::apply((array) $p)) {
+                $out['messages'][] = $err;
+                $out['old'] ??= (array) $p;
+            }
         }
         $plugin->settings = [];
         $plugin->save();
 
-        return array_filter($msgs);
+        return $out;
     }
 
     private static function apply(array $p): ?string
@@ -61,15 +67,21 @@ class Incidents
         }
         $text = trim(strip_tags((string) ($p['text'] ?? '')));
         if ($text === '') {
-            return 'Falta la descripción: no se registró nada';
+            return 'Falta la descripción.';
         }
         $text = mb_substr($text, 0, 500);
         $code = strtoupper(trim((string) ($p['code'] ?? '')));
         if ($code === '' && $action === 'apertura') {
             $code = self::nextCode();
         }
+        if ($code === '') {
+            return 'Para una nota o un cierre indicá el código del incidente (o usá el botón «Agregar nota» del incidente).';
+        }
         if (! preg_match(self::CODE_RE, $code)) {
-            return "Código inválido «{$code}» (formato INC-AAAA-NNN)";
+            return "El código «{$code}» no tiene el formato INC-AAAA-NNN.";
+        }
+        if ($action !== 'apertura' && self::devicesOf($code)->isEmpty()) {
+            return "No existe el incidente {$code}: para empezar uno nuevo elegí «Apertura».";
         }
 
         $ids = collect($p['devices'] ?? [])->filter(fn ($v) => ctype_digit((string) $v))->map(fn ($v) => (int) $v);
@@ -81,7 +93,7 @@ class Incidents
         }
         $ids = Device::whereIn('device_id', $ids->unique())->pluck('device_id');
         if ($ids->isEmpty()) {
-            return "Sin equipos para {$code}: elegí equipos o un grupo";
+            return 'Elegí al menos un equipo o un grupo.';
         }
 
         $tag = self::ACTIONS[$action];
@@ -99,7 +111,7 @@ class Incidents
                     $when = $t;
                 }
             } catch (\Throwable) {
-                return 'Fecha de inicio inválida: no se registró nada';
+                return 'La fecha de «Cuándo ocurrió» no es válida.';
             }
         }
         foreach ($ids as $id) {

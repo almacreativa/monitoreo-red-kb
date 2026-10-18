@@ -20,13 +20,16 @@ class Page extends PageHook
 
     public function data(): array
     {
-        $messages = Incidents::flushPending();
+        $flush = Incidents::flushPending();
         $filter = request('estado', 'abierto');
         $incidents = Incidents::all();
 
         return [
             'title' => 'Bitácora de incidencias',
-            'messages' => $messages,
+            'messages' => $flush['messages'],
+            'old' => $flush['old'] ?? [],
+            'incidentList' => $incidents->map(fn ($i) => ['code' => $i['code'], 'status' => $i['status'],
+                'title' => \Illuminate\Support\Str::limit($i['title'], 70)])->values(),
             'filter' => $filter,
             'incidents' => $filter === 'todos' ? $incidents : $incidents->where('status', $filter)->values(),
             'counts' => $incidents->countBy('status'),

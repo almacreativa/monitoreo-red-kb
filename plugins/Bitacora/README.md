@@ -1,4 +1,4 @@
-# Plugin local "Bitácora" para LibreNMS — 0.1 (beta)
+# Plugin local "Bitácora" para LibreNMS — 0.1.1 (beta)
 
 Bitácora de incidencias **dentro de LibreNMS**, sin tablas propias ni plataforma externa.
 
@@ -49,3 +49,6 @@ Instalación nativa: copiar la carpeta a `/opt/librenms/app/Plugins/Bitacora`.
 - **0.1 (beta, 2026-10-16):** registro de apertura/nota/cierre con causa, búsqueda de equipos por
   nombre/IP/sitio, asociación automática de alertas, panel por equipo, acciones según el estado del incidente.
   Probado en LibreNMS 26.9.1.1 con incidentes reales.
+- **0.1.1 (beta, 2026-10-18):** el formulario **no pierde lo escrito** si hay un error (vuelve con los datos y el
+  mensaje); validación en el navegador antes de enviar (código, equipos, causa, descripción); el campo *Código*
+  sugiere los incidentes existentes; no permite notas ni cierres sobre un incidente inexistente; contador de caracteres.
