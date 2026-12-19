@@ -17,6 +17,6 @@ class Menu extends MenuEntryHook
 
     public function data(array $settings = []): array
     {
-        return ['open' => Incidents::all()->where('status', 'abierto')->count()];
+        return ['open' => Incidents::abiertos()];
     }
 }
