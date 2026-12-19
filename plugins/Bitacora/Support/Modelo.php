@@ -246,6 +246,40 @@ class Modelo
         return array_values(array_unique(array_map('strtoupper', $m[0])));
     }
 
+    /** @return list<string> códigos nombrados en las notas de Ack de una alerta; las de UnAck no cuentan */
+    public static function codigosDeNotas(string $nota): array
+    {
+        $texto = '';
+        $vale = true;
+        foreach (preg_split('/\R/', $nota) as $linea) {
+            // cada nota empieza con "fecha - Ack (usuario) …" y puede seguir en más renglones
+            if (preg_match('/ - (Un)?Ack \(/', $linea, $m)) {
+                $vale = empty($m[1]);
+            }
+            $texto .= $vale ? $linea . "\n" : '';
+        }
+
+        return self::codigosEnTexto($texto);
+    }
+
+    /** @return list<int> ids de alertas asociadas por código que todavía no tienen su recuperación */
+    public static function sinRecuperar(array $incidente): array
+    {
+        $abiertas = [];
+        foreach ($incidente['alertas']['lista'] ?? [] as $a) {
+            if (! empty($a['por_codigo'])) {
+                $k = $a['device_id'] . "\0" . $a['rule'];
+                if ($a['state'] === 'recuperada') {
+                    unset($abiertas[$k]);
+                } else {
+                    $abiertas[$k] = (int) $a['id'];
+                }
+            }
+        }
+
+        return array_values($abiertas);
+    }
+
     /** La apertura (o reapertura) más reciente del incidente. */
     public static function ultimaApertura(array $incidente): ?array
     {

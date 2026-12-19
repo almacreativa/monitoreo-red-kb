@@ -1,4 +1,4 @@
-# Plugin local "Bitácora" para LibreNMS — 0.5.0
+# Plugin local "Bitácora" para LibreNMS — 1.0.0
 
 Bitácora de incidencias **dentro de LibreNMS**, sin tablas propias ni plataforma externa.
 
@@ -64,7 +64,8 @@ poder. No cambia roles ni otros permisos. Sin nadie marcado, registra únicament
 
 ## Alertas por código
 Escribir el código (`INC-2026-012`) en la nota del Ack suma esa alerta al incidente, aunque sea de otro equipo. No cambia su estado ni su duración. Vale para cualquiera que pueda
-hacer Ack en LibreNMS. Si el código no existe y el Ack fue por la web, la página lo avisa; por API, no.
+hacer Ack en LibreNMS. Quitar un Ack (UnAck) no asocia nada. Si el código no existe y el Ack fue por la web, la página lo avisa; por API, no.
+Un Ack por API se pierde si la alerta se recupera antes de la sincronización siguiente, porque LibreNMS vacía la nota.
 
 ## Reportes
 Botón **Reportes** de la página: duración media (MTTR), mediana y máxima, por causa, por mes y por equipo, con filtro de fechas y descarga en CSV. Definiciones exactas en
@@ -90,6 +91,7 @@ Pruebas sin LibreNMS ni base: `php pruebas/correr.php [filtro]` y `python3 -m un
 - LibreNMS pone `<base href="/">`: usar siempre `url()`.
 
 ## Versiones
+- **1.0.0 (2026-12):** primera versión estable. La recuperación de una alerta asociada por código se suma aunque LibreNMS ya haya vaciado la nota; un UnAck no asocia.
 - **0.5.0 (2026-12):** operadores que no son administradores; alertas asociadas por el código en la nota del Ack.
 - **0.4.0 (2026-12):** pantalla de reportes con filtro de fechas y descarga en CSV; los incidentes abiertos siguen visibles para el cliente aunque el eventlog se purgue.
 - **0.3.0 (2026-12):** cliente remoto `bitacora`, aperturas por API con código asignado por el servidor, sincronización periódica. Reutilizar una clave con otro texto ya no pierde

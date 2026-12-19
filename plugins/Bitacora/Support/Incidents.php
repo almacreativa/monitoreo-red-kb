@@ -270,13 +270,13 @@ class Incidents
         $menciones = [];   // [codigo, device_id, rule_id, hasta]
         $rechazos = [];
         foreach (DB::table('alerts')->where('note', 'like', '%INC-%')->get(['device_id', 'rule_id', 'note']) as $a) {
-            foreach (Modelo::codigosEnTexto((string) $a->note) as $codigo) {
+            foreach (Modelo::codigosDeNotas((string) $a->note) as $codigo) {
                 $menciones[] = [$codigo, (int) $a->device_id, (int) $a->rule_id, null];
             }
         }
         $borrados = $almacen->estado()['borrados'];
         $filas = DB::table('eventlog')->where('type', 'alert')->where('event_id', '>', $desde)->where('event_id', '<=', $hasta)
-            ->where('message', 'like', '%acknowledged alert % note: %INC-%')->orderBy('event_id')->get(['event_id', 'datetime', 'message', 'reference', 'username']);
+            ->where('message', 'like', '% acknowledged alert % note: %INC-%')->orderBy('event_id')->get(['event_id', 'datetime', 'message', 'reference', 'username']);
         foreach ($filas as $f) {
             $nota = substr((string) $f->message, strrpos((string) $f->message, ' note: '));
             $alerta = DB::table('alerts')->where('id', (int) $f->reference)->first(['device_id', 'rule_id']);
@@ -298,12 +298,33 @@ class Incidents
             if ($disparo === null) {
                 continue;
             }
-            $recupero = $base()->where('state', 0)->where('id', '>', $disparo)->min('id');
-            $lista = self::filasDeAlertas($base()->whereIn('alert_log.id', array_filter([$disparo, $recupero])));
-            $almacen->asociarAlertas($codigo, array_map(fn ($a) => $a + ['por_codigo' => true], $lista));
+            self::asociarFilas($almacen, $codigo, [$disparo, self::recuperacion($equipo, $regla, (int) $disparo)]);
+        }
+        // al recuperarse, LibreNMS vacía la nota: la recuperación se busca por la alerta ya asociada
+        foreach ($almacen->indice() as $codigo => $item) {
+            foreach (empty($item['alertas_sin_recuperar']) ? [] : Modelo::sinRecuperar($almacen->leer((string) $codigo) ?? []) as $id) {
+                $a = DB::table('alert_log')->where('id', $id)->first(['device_id', 'rule_id']);
+                $recupero = $a ? self::recuperacion((int) $a->device_id, (int) $a->rule_id, $id) : null;
+                if ($recupero !== null) {
+                    self::asociarFilas($almacen, (string) $codigo, [$recupero]);
+                }
+            }
         }
 
         return $rechazos;
+    }
+
+    private static function recuperacion(int $equipo, int $regla, int $disparo): ?int
+    {
+        $id = DB::table('alert_log')->where('device_id', $equipo)->where('rule_id', $regla)->where('state', 0)->where('id', '>', $disparo)->min('id');
+
+        return $id === null ? null : (int) $id;
+    }
+
+    private static function asociarFilas(Almacen $almacen, string $codigo, array $ids): void
+    {
+        $lista = self::filasDeAlertas(DB::table('alert_log')->whereIn('alert_log.id', array_filter($ids)));
+        $almacen->asociarAlertas($codigo, array_map(fn ($a) => $a + ['por_codigo' => true], $lista));
     }
 
     public static function congelarAlertas(Almacen $almacen, ?array $codigos = null, bool $esperarDiezMinutos = true): int

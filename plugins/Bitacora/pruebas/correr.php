@@ -834,6 +834,16 @@ caso('permisos: lista de operadores tolerante', static function (): void {
     igual([[], [], [], [3, 4]], [Permisos::ids([]), Permisos::ids(['operadores' => 'x']), Permisos::ids(['operadores' => ['']]), Permisos::ids(['operadores' => ['', '3', 4, '3', '-1', 'a', ['9'], '0']])]);
 });
 
+caso('alertas por código: UnAck y recuperación pendiente', static function (): void {
+    $n = "2026-12-01 10:00:00 - Ack (a) INC-2026-001\nsigue INC-2026-002\n2026-12-01 11:00:00 - UnAck (a) INC-2026-003\ny INC-2026-004\n2026-12-01 12:00:00 - Ack (a) INC-2026-005";
+    igual(['INC-2026-001', 'INC-2026-002', 'INC-2026-005'], Modelo::codigosDeNotas($n));
+    igual([[], ['INC-2026-009']], [Modelo::codigosDeNotas(''), Modelo::codigosDeNotas('INC-2026-009 suelto')]);
+    $a = static fn (int $id, int $eq, string $st, bool $c = true): array => ['id' => $id, 'device_id' => $eq, 'rule' => 'r', 'state' => $st] + ($c ? ['por_codigo' => true] : []);
+    $l = static fn (array ...$x): array => ['alertas' => ['lista' => $x]];
+    igual([], Modelo::sinRecuperar([]));
+    igual([1, 4], Modelo::sinRecuperar($l($a(1, 1, 'disparada'), $a(2, 2, 'disparada'), $a(3, 2, 'recuperada'), $a(4, 2, 'disparada'), $a(5, 3, 'disparada', false))));
+});
+
 caso('ingesta: laxo, rescate y union con eventlog vivo', static function (string $dir): void {
     $a = new Almacen($dir);
     $ing = new Ingesta($a);

@@ -635,6 +635,7 @@ class Almacen
         $d = Modelo::derivar($incidente);
         unset($d['entradas']);
         $d['alertas_congeladas'] = $incidente['alertas']['vigente'] ?? false;
+        $d['alertas_sin_recuperar'] = Modelo::sinRecuperar($incidente) !== [];
 
         return $d;
     }

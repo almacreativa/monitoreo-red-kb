@@ -266,7 +266,7 @@
                 <div class="panel-body text-muted small">
                     Los registros se guardan en el almacén propio de la Bitácora y se copian al <a href="{{ url('eventlog') }}">eventlog</a> de los equipos elegidos
                     (tipo <code>incidencia</code>, referencia = código). Un mismo código en varios equipos agrupa sus alertas
-                    en un solo incidente; sus alertas se asocian solas por equipo y período. Bitácora 0.5.0.
+                    en un solo incidente; sus alertas se asocian solas por equipo y período. Bitácora 1.0.0.
                 </div>
             </div>
         </div>
