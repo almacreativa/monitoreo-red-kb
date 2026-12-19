@@ -204,6 +204,16 @@ class Incidents
                 }
             }
 
+            try {
+                foreach (self::asociarPorCodigo($almacen, max(0, $cursor - 200), $maxId) as $rechazo) {
+                    if (! in_array($rechazo['event_id'], $yaRechazadas)) {
+                        $rechazadas[] = $rechazo;
+                    }
+                }
+            } catch (\Throwable $e) {
+                Log::warning('Bitácora: no se asociaron alertas por código: ' . $e->getMessage());
+            }
+
             if ($rechazadas !== []) {
                 $almacen->anotarRechazos($rechazadas);
             }
@@ -247,6 +257,53 @@ class Incidents
         $todas = array_column($guardadas, null, 'id') + array_column(self::alertasEnVivo($incidente), null, 'id');
 
         return collect($todas)->sortBy([['time', 'asc'], ['id', 'asc']])->values()->all();
+    }
+
+    /**
+     * Alertas cuyo Ack nombra un incidente (INC-…). Se buscan en la nota vigente de cada alerta (Ack por web o API)
+     * y en el eventlog, que guarda los Ack por web aunque la nota ya se haya reiniciado.
+     *
+     * @return list<array> Ack con un código que no existe
+     */
+    private static function asociarPorCodigo(Almacen $almacen, int $desde, int $hasta): array
+    {
+        $menciones = [];   // [codigo, device_id, rule_id, hasta]
+        $rechazos = [];
+        foreach (DB::table('alerts')->where('note', 'like', '%INC-%')->get(['device_id', 'rule_id', 'note']) as $a) {
+            foreach (Modelo::codigosEnTexto((string) $a->note) as $codigo) {
+                $menciones[] = [$codigo, (int) $a->device_id, (int) $a->rule_id, null];
+            }
+        }
+        $borrados = $almacen->estado()['borrados'];
+        $filas = DB::table('eventlog')->where('type', 'alert')->where('event_id', '>', $desde)->where('event_id', '<=', $hasta)
+            ->where('message', 'like', '%acknowledged alert % note: %INC-%')->orderBy('event_id')->get(['event_id', 'datetime', 'message', 'reference', 'username']);
+        foreach ($filas as $f) {
+            $nota = substr((string) $f->message, strrpos((string) $f->message, ' note: '));
+            $alerta = DB::table('alerts')->where('id', (int) $f->reference)->first(['device_id', 'rule_id']);
+            foreach (Modelo::codigosEnTexto($nota) as $codigo) {
+                if (! in_array($codigo, $borrados, true) && $almacen->leer($codigo) === null) {
+                    $rechazos[] = ['event_id' => (int) $f->event_id, 'motivo' => 'ack_codigo', 'fecha' => (string) $f->datetime,
+                        'mensaje' => (string) $f->message, 'usuario' => (string) $f->username];
+                } elseif ($alerta) {
+                    $menciones[] = [$codigo, (int) $alerta->device_id, (int) $alerta->rule_id, (string) $f->datetime];
+                }
+            }
+        }
+        foreach ($menciones as [$codigo, $equipo, $regla, $momento]) {
+            if ($almacen->leer($codigo) === null) {
+                continue;
+            }
+            $base = fn () => DB::table('alert_log')->where('alert_log.device_id', $equipo)->where('alert_log.rule_id', $regla);
+            $disparo = $base()->where('state', 1)->when($momento, fn ($q) => $q->where('time_logged', '<=', $momento))->max('id');
+            if ($disparo === null) {
+                continue;
+            }
+            $recupero = $base()->where('state', 0)->where('id', '>', $disparo)->min('id');
+            $lista = self::filasDeAlertas($base()->whereIn('alert_log.id', array_filter([$disparo, $recupero])));
+            $almacen->asociarAlertas($codigo, array_map(fn ($a) => $a + ['por_codigo' => true], $lista));
+        }
+
+        return $rechazos;
     }
 
     public static function congelarAlertas(Almacen $almacen, ?array $codigos = null, bool $esperarDiezMinutos = true): int
@@ -297,7 +354,7 @@ class Incidents
             return true;
         }
 
-        return (bool) $user->can('plugin.admin');
+        return Permisos::registrar($user);
     }
 
     private static function formatear(array $incidente, array $existentes, bool $completo): array
@@ -443,10 +500,16 @@ class Incidents
         $desde = Carbon::parse($d['abierto'])->subMinutes(30);
         $cierre = empty($d['cerrado']) ? Carbon::now() : Carbon::parse($d['cerrado']);
         $hasta = $cierre->copy()->addMinutes(10);
-        $filas = DB::table('alert_log')
-            ->join('alert_rules', 'alert_rules.id', '=', 'alert_log.rule_id')
+
+        return self::filasDeAlertas(DB::table('alert_log')
             ->whereIn('alert_log.device_id', $ids)
-            ->whereBetween('alert_log.time_logged', [$desde, $hasta])
+            ->whereBetween('alert_log.time_logged', [$desde, $hasta]));
+    }
+
+    private static function filasDeAlertas(\Illuminate\Database\Query\Builder $consulta): array
+    {
+        $filas = $consulta
+            ->join('alert_rules', 'alert_rules.id', '=', 'alert_log.rule_id')
             ->orderBy('alert_log.time_logged')
             ->orderBy('alert_log.id')
             ->get(['alert_log.id', 'alert_log.time_logged', 'alert_log.device_id', 'alert_log.state', 'alert_rules.name']);

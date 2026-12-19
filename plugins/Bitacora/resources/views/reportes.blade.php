@@ -70,6 +70,6 @@
             @endif
         @endif
         <p class="text-muted small">La duración va de la apertura al cierre y no cuenta el tiempo entre un cierre y una reapertura. Media, mediana, máxima y suma usan solo incidentes cerrados.
-            El período se aplica a la fecha de apertura, con los dos días incluidos. Bitácora 0.4.0.</p>
+            El período se aplica a la fecha de apertura, con los dos días incluidos. Bitácora 0.5.0.</p>
     @endif
 </div>

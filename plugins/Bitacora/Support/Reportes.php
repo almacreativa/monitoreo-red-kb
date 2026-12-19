@@ -470,6 +470,9 @@ class Reportes
         if ($segundos === null || $segundos < 0) {
             return '—';
         }
+        if ($segundos < 30) {
+            return '< 1 min';
+        }
         if ($segundos < 3600) {
             $minutos = (int) round($segundos / 60);
 

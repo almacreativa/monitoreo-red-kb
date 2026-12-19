@@ -1,4 +1,4 @@
-# Plugin local "Bitácora" para LibreNMS — 0.4.0
+# Plugin local "Bitácora" para LibreNMS — 0.5.0
 
 Bitácora de incidencias **dentro de LibreNMS**, sin tablas propias ni plataforma externa.
 
@@ -27,7 +27,7 @@ Bitácora de incidencias **dentro de LibreNMS**, sin tablas propias ni plataform
 puede recuperar de un respaldo de la base con `cli/importar.php`. Después de cambiar el PHP conviene reiniciar el contenedor: opcache tarda hasta 60 s.
 
 ## Quién puede qué
-Leer: `global-read`. Registrar: `plugin.admin`. Las filas que llegan por el eventlog se aceptan solo si su usuario puede registrar; las que no tienen un usuario
+Leer: `global-read`. Registrar: `plugin.admin`, o los operadores elegidos (ver abajo). Las filas que llegan por el eventlog se aceptan solo si su usuario puede registrar; las que no tienen un usuario
 de LibreNMS son escrituras internas del servidor y se aceptan.
 
 ## Desde otra máquina
@@ -58,6 +58,14 @@ equipos es un solo incidente; después, `reference` pasa a tener el código. Not
 
 **Sincronización periódica:** la página incorpora lo nuevo al abrirse. Para no depender de eso, correr `cli/sincronizar.php` cada 1–5 minutos (cron, systemd, Dagu…).
 
+## Operadores
+En *Plugins → Bitacora → Settings* un administrador marca quiénes más pueden abrir, anotar y cerrar. Solo valen usuarios con lectura global (`global-read`); si la pierden, dejan de
+poder. No cambia roles ni otros permisos. Sin nadie marcado, registra únicamente `plugin.admin`.
+
+## Alertas por código
+Escribir el código (`INC-2026-012`) en la nota del Ack suma esa alerta al incidente, aunque sea de otro equipo. No cambia su estado ni su duración. Vale para cualquiera que pueda
+hacer Ack en LibreNMS. Si el código no existe y el Ack fue por la web, la página lo avisa; por API, no.
+
 ## Reportes
 Botón **Reportes** de la página: duración media (MTTR), mediana y máxima, por causa, por mes y por equipo, con filtro de fechas y descarga en CSV. Definiciones exactas en
 [docs/REPORTES.md](docs/REPORTES.md).
@@ -82,6 +90,7 @@ Pruebas sin LibreNMS ni base: `php pruebas/correr.php [filtro]` y `python3 -m un
 - LibreNMS pone `<base href="/">`: usar siempre `url()`.
 
 ## Versiones
+- **0.5.0 (2026-12):** operadores que no son administradores; alertas asociadas por el código en la nota del Ack.
 - **0.4.0 (2026-12):** pantalla de reportes con filtro de fechas y descarga en CSV; los incidentes abiertos siguen visibles para el cliente aunque el eventlog se purgue.
 - **0.3.0 (2026-12):** cliente remoto `bitacora`, aperturas por API con código asignado por el servidor, sincronización periódica. Reutilizar una clave con otro texto ya no pierde
   la entrada; el texto largo que llega por el eventlog se conserva entero; las alertas se muestran resumidas (totales y últimas 10) y completas en la ficha; duración en español.

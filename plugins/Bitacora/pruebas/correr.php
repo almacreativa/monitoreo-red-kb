@@ -27,6 +27,7 @@ use App\Plugins\Bitacora\Support\AlmacenException;
 use App\Plugins\Bitacora\Support\Incidents;
 use App\Plugins\Bitacora\Support\Ingesta;
 use App\Plugins\Bitacora\Support\Modelo;
+use App\Plugins\Bitacora\Support\Permisos;
 use App\Plugins\Bitacora\Support\Reportes;
 
 function afirmar(bool $condicion, string $mensaje = ''): void
@@ -813,6 +814,24 @@ caso('modelo: última apertura, también tras reabrir', static function (): void
     igual(null, Modelo::ultimaApertura([]));
     igual('2026-02-01 00:00:00', Modelo::ultimaApertura(['entradas' => [$e('2026-01-01 00:00:00', 'apertura'), $e('2026-01-02 00:00:00', 'cierre'),
         $e('2026-02-01 00:00:00', 'apertura'), $e('2026-03-01 00:00:00', 'nota')]])['fecha']);
+});
+
+caso('alertas por código: textos, unión, congelado y sin repetir', static function (string $dir) use ($nombresEquipo, $todosAutorizados): void {
+    igual(['INC-2026-001', 'INC-2026-0123'], Modelo::codigosEnTexto("ver inc-2026-001, INC-2026-0123.\nINC-2026-001 XINC-2026-002 INC-2026-12 INC-2026-003b INC-2026-1234567"));
+    $a = new Almacen($dir);
+    (new Ingesta($a))->procesar([fila(1, 1, '2026-12-03 08:00:00', '[APERTURA] x', 'INC-2026-001', 'u')], $nombresEquipo, $todosAutorizados);
+    $al = static fn (int $id): array => ['id' => $id, 'time' => sprintf('2026-12-03 08:%02d:00', $id), 'device_id' => 9, 'device' => 'otro', 'rule' => 'r', 'state' => 'disparada'];
+    $cod = static fn (int $id): array => $al($id) + ['por_codigo' => true];
+    igual([true, false, false], [$a->asociarAlertas('INC-2026-001', [$cod(5)]), $a->asociarAlertas('INC-2026-001', [$cod(5)]), $a->asociarAlertas('INC-2026-777', [$cod(5)])]);
+    igual(false, $a->leer('INC-2026-001')['alertas']['vigente'], 'asociar no congela');
+    $a->congelarAlertas('INC-2026-001', [$al(3), $al(5)]);
+    $a->asociarAlertas('INC-2026-001', [$cod(3), $cod(9)]);
+    $f = $a->leer('INC-2026-001')['alertas'];
+    igual([true, [3, 5, 9], [true, true, true]], [$f['vigente'], array_column($f['lista'], 'id'), array_column($f['lista'], 'por_codigo')]);
+});
+
+caso('permisos: lista de operadores tolerante', static function (): void {
+    igual([[], [], [], [3, 4]], [Permisos::ids([]), Permisos::ids(['operadores' => 'x']), Permisos::ids(['operadores' => ['']]), Permisos::ids(['operadores' => ['', '3', 4, '3', '-1', 'a', ['9'], '0']])]);
 });
 
 caso('ingesta: laxo, rescate y union con eventlog vivo', static function (string $dir): void {
@@ -1648,7 +1667,7 @@ caso('reportes: fecha valida y rechaza imposibles', static function (): void {
 caso('reportes: humano', static function (): void {
     igual('—', Reportes::humano(null));
     igual('—', Reportes::humano(-1));
-    igual('0 min', Reportes::humano(0));
+    igual(['< 1 min', '< 1 min'], [Reportes::humano(0), Reportes::humano(29)]);
     igual('1 min', Reportes::humano(30));
     igual('58 min', Reportes::humano(58 * 60));
     igual('1 h', Reportes::humano(3599), 'redondea al minuto y normaliza a 60');

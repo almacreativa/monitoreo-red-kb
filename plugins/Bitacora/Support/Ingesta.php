@@ -10,7 +10,7 @@ class Ingesta
 {
     /** Por qué no se tomó una fila, en palabras. */
     public const MOTIVOS = [
-        'malformada' => 'Fila mal formada', 'event_id' => 'Fila sin identificador', 'equipo' => 'Sin equipo', 'fecha' => 'Fecha inválida',
+        'ack_codigo' => 'El Ack nombra un incidente que no existe', 'malformada' => 'Fila mal formada', 'event_id' => 'Fila sin identificador', 'equipo' => 'Sin equipo', 'fecha' => 'Fecha inválida',
         'mensaje' => 'Mensaje vacío o con una acción desconocida', 'usuario' => 'El usuario no puede registrar', 'codigo' => 'Código inválido',
         'nuevo_sin_apertura' => 'Nota o cierre sin código', 'inexistente' => 'El incidente no existe', 'error_almacen' => 'Error del almacén',
     ];

@@ -90,7 +90,8 @@
                         <strong>Alertas de esos equipos durante el incidente ({{ $i['alertsTotal'] }})</strong>
                         <div class="text-muted small" style="margin-bottom:4px">
                             Asociadas automáticamente: alertas de los equipos del incidente desde 30 min antes de la apertura
-                            hasta 10 min después del cierre. Para sumar las de otro equipo, agregalo con una nota.
+                            hasta 10 min después del cierre. Para sumar otra, escribí
+                            {{ $i['code'] }} en la nota de su Ack.
                         </div>
                         @if(count($i['alertsSummary']))
                             <table class="table table-condensed" style="width:auto;margin-bottom:8px">
@@ -114,7 +115,7 @@
                                         <td style="white-space:nowrap">{{ $a['time'] }}</td>
                                         <td>{{ $a['device'] }}</td>
                                         <td>{{ $a['rule'] }}</td>
-                                        <td><span class="label label-{{ $a['state'] === 'recuperada' ? 'success' : 'warning' }}">{{ $a['state'] }}</span></td>
+                                        <td><span class="label label-{{ $a['state'] === 'recuperada' ? 'success' : 'warning' }}">{{ $a['state'] }}</span>@if(! empty($a['por_codigo'])) <span class="label label-info" title="La nota de su Ack nombra este incidente">por código</span>@endif</td>
                                     </tr>
                                 @endforeach
                                 </table>
@@ -135,7 +136,7 @@
                                         <td style="white-space:nowrap">{{ $a['time'] }}</td>
                                         <td>{{ $a['device'] }}</td>
                                         <td>{{ $a['rule'] }}</td>
-                                        <td><span class="label label-{{ $a['state'] === 'recuperada' ? 'success' : 'warning' }}">{{ $a['state'] }}</span></td>
+                                        <td><span class="label label-{{ $a['state'] === 'recuperada' ? 'success' : 'warning' }}">{{ $a['state'] }}</span>@if(! empty($a['por_codigo'])) <span class="label label-info" title="La nota de su Ack nombra este incidente">por código</span>@endif</td>
                                     </tr>
                                 @endforeach
                             </table>
@@ -265,7 +266,7 @@
                 <div class="panel-body text-muted small">
                     Los registros se guardan en el almacén propio de la Bitácora y se copian al <a href="{{ url('eventlog') }}">eventlog</a> de los equipos elegidos
                     (tipo <code>incidencia</code>, referencia = código). Un mismo código en varios equipos agrupa sus alertas
-                    en un solo incidente; sus alertas se asocian solas por equipo y período. Bitácora 0.4.0.
+                    en un solo incidente; sus alertas se asocian solas por equipo y período. Bitácora 0.5.0.
                 </div>
             </div>
         </div>

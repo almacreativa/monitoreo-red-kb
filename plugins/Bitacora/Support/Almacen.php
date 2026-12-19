@@ -281,6 +281,32 @@ class Almacen
         });
     }
 
+    /** Suma alertas que nombraron el incidente en su Ack; no cambia si está congelado. Escribe solo si hay algo nuevo. */
+    public function asociarAlertas(string $codigo, array $lista): bool
+    {
+        $this->validarCodigo($codigo);
+
+        return (bool) $this->conBloqueo(function () use ($codigo, $lista): bool {
+            $inc = $this->leerPorRuta($this->rutaIncidente($codigo));
+            if ($inc === null) {
+                return false;
+            }
+            $porId = array_column($inc['alertas']['lista'] ?? [], null, 'id');
+            $nuevas = array_filter($lista, fn ($a) => empty($porId[$a['id']]['por_codigo']));
+            if ($nuevas === []) {
+                return false;
+            }
+            $porId = array_column($nuevas, null, 'id') + $porId;
+            usort($porId, fn ($x, $y) => [$x['time'], $x['id']] <=> [$y['time'], $y['id']]);
+            $inc['alertas'] = ['lista' => $porId] + ($inc['alertas'] ?? ['congeladas' => null, 'vigente' => false]);
+            $inc['rev'] = (int) ($inc['rev'] ?? 0) + 1;
+            $this->guardarIncidente($codigo, $inc);
+            $this->actualizarDerivados($codigo, $inc);
+
+            return true;
+        });
+    }
+
     public function proximoCodigo(int $anio): string
     {
         $estado = $this->cargarEstado();

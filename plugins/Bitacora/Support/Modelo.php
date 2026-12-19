@@ -238,6 +238,14 @@ class Modelo
         ];
     }
 
+    /** @return list<string> códigos INC-AAAA-NNN nombrados en un texto libre, sin repetir */
+    public static function codigosEnTexto(string $texto): array
+    {
+        preg_match_all('/(?<![A-Z0-9-])INC-\d{4}-\d{3,5}(?![A-Z0-9])/i', $texto, $m);
+
+        return array_values(array_unique(array_map('strtoupper', $m[0])));
+    }
+
     /** La apertura (o reapertura) más reciente del incidente. */
     public static function ultimaApertura(array $incidente): ?array
     {

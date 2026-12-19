@@ -67,6 +67,7 @@ Decisiones:
 ### `humano()`
 
 - `null` o negativo → `—`.
+- Menos de 30 segundos: `< 1 min`.
 - Menos de una hora: minutos redondeados (`58 min`); el redondeo que llega a 60 se normaliza a `1 h`.
 - Menos de un día: `X h`, `X h Y min` (minutos redondeados; 60 se normaliza a una hora más).
 - Un día o más: `X d`, `X d Y h` (horas redondeadas; 24 se normaliza a un día más).

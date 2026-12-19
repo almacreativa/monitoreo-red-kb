@@ -8,6 +8,7 @@ namespace App\Plugins\Bitacora;
 use App\Models\Device;
 use App\Models\DeviceGroup;
 use App\Plugins\Bitacora\Support\Incidents;
+use App\Plugins\Bitacora\Support\Permisos;
 use App\Plugins\Bitacora\Support\Reportes;
 use App\Plugins\Hooks\PageHook;
 use Illuminate\Support\Facades\Log;
@@ -27,7 +28,7 @@ class Page extends PageHook
             return self::reportes();
         }
         $user = auth()->user();
-        $canWrite = (bool) ($user?->can('plugin.admin'));
+        $canWrite = Permisos::registrar($user);
 
         $old = session('bitacora_old', []);
         if (! is_array($old)) {
@@ -216,7 +217,11 @@ class Page extends PageHook
                 $data['aviso'] = 'No se pudo sincronizar con el eventlog; el reporte usa lo ya guardado.';
             }
             try {
-                $data['r'] = Reportes::calcular(Incidents::almacen()->indice(), $desde, $hasta);
+                $almacen = Incidents::almacen();
+                $data['r'] = Reportes::calcular($almacen->indice(), $desde, $hasta);
+                if (count($almacen->corruptos())) {
+                    $data['aviso'] = 'Hay archivos de incidentes dañados: este reporte no los incluye (' . implode(', ', $almacen->corruptos()) . ').';
+                }
             } catch (\Throwable $e) {
                 $data['aviso'] = 'No se pudo leer el almacén de la Bitácora.';
                 Log::warning('Bitácora: reporte falló: ' . $e->getMessage());

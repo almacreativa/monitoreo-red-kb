@@ -28,7 +28,7 @@ class Registro
         $volver = $old['accion'] !== 'apertura' && preg_match(Modelo::CODE_RE, $codigo) ? $codigo : null;
         try {
             $user = auth()->user();
-            if (! $user || ! $user->can('plugin.admin')) {
+            if (! Permisos::registrar($user)) {
                 return self::ir(null, ['bitacora_errors' => ['No tenés permiso para registrar en la Bitácora.']]);
             }
             $r = self::ejecutar($user);
