@@ -1,54 +1,56 @@
-# Plugin local "Bitácora" para LibreNMS — 0.1.1 (beta)
+# Plugin local "Bitácora" para LibreNMS — 0.2.0
 
 Bitácora de incidencias **dentro de LibreNMS**, sin tablas propias ni plataforma externa.
 
-- **Modelo:** cada registro es una entrada del eventlog con `type = incidencia`, `reference = INC-AAAA-NNN` y
-  `message = [APERTURA|NOTA|CIERRE · causa: …] texto`. Un mismo código en varios equipos agrupa sus alertas
-  en un solo incidente.
-- **Vistas:**
-  - *Overview → Bitácora*: incidentes abiertos y cerrados, equipos, línea de tiempo, duración y **alertas de esos equipos durante el incidente** (del `alert_log`).
-  - Panel en la ficha de cada equipo.
-  - Las entradas también aparecen en *Recent Events* y en el eventlog.
-- **Asociación de alertas (automática):** no se eligen una por una. El plugin muestra las alertas del
-  `alert_log` de los **equipos del incidente** desde **30 min antes de la apertura** hasta **10 min después del
-  cierre** (o hasta ahora si sigue abierto). Para sumar las de otro equipo, se lo agrega con una nota.
-  Límite conocido: si ese equipo tuvo otro problema en la misma ventana, también aparece.
-- **Registro:** el formulario permite apertura, nota y cierre con causa tipificada. Se pueden elegir equipos o un grupo completo, y una fecha opcional para registrar a posteriori.
-- **Buscador de equipos** (Select2, el mismo componente de LibreNMS): busca por nombre visible (nomenclatura), hostname, sysName, IP y **ubicación/sitio**; varias palabras se combinan (`pop1 olt`); resultados de a 30. El índice respeta los permisos del usuario y se filtra en el navegador (1.500 equipos ≈ 100 KB).
-- **Seguridad:** escribe por la ruta oficial `plugin.update` (CSRF + permiso `plugin.admin`). Lectura con `global-read`. Sin migraciones.
+- **Modelo:** un incidente `INC-AAAA-NNN` es una lista de entradas (apertura, notas, cierre con causa) sobre uno o más equipos.
+- **Dónde se guarda:** un JSON por incidente en `/data/bitacora/incidentes/`. Es **permanente**: no depende del eventlog, que LibreNMS
+  purga (30 días por defecto). Motivos y alternativas: [`docs/ADR-001-almacen-propio.md`](docs/ADR-001-almacen-propio.md).
+- **Eventlog:** cada entrada se copia al eventlog de sus equipos (`type = incidencia`, `reference` = código, `message` = `[APERTURA|NOTA|CIERRE · causa: …] texto`)
+  y las filas de ese tipo que lleguen por otra vía (por ejemplo la API) se incorporan solas.
+- **Vistas:** *Overview → Bitácora* (abiertos, cerrados, línea de tiempo, duración, alertas) y un panel en la ficha de cada equipo.
+- **Alertas:** se muestran las del `alert_log` de los equipos del incidente, desde 30 min antes de la apertura hasta 10 min después del
+  cierre. Al cerrar quedan **congeladas** en el incidente, porque `alert_log` también se purga. Si un equipo tuvo otro problema en esa ventana, también aparece.
+- **Equipos dados de baja:** el incidente conserva el nombre que tenían.
 
 ## Instalación (Docker)
 ```yaml
   librenms:
     volumes:
+      - ./data:/data                                                        # el volumen habitual de LibreNMS
       - ./plugins/Bitacora:/opt/librenms/app/Plugins/Bitacora:ro
+      - ./plugins/Bitacora/ruta:/opt/librenms/html/plugins/Bitacora:ro      # registro (nuevo en 0.2.0)
 ```
-`docker compose up -d librenms`. El plugin se registra y activa solo (tabla `plugins`).
-Instalación nativa: copiar la carpeta a `/opt/librenms/app/Plugins/Bitacora`.
+`docker compose up -d librenms`. El plugin se registra y activa solo. En una instalación nativa: copiar la carpeta a `app/Plugins/Bitacora`, enlazar
+`html/plugins/Bitacora` a su subcarpeta `ruta/` y definir `BITACORA_DIR` para PHP-FPM y la consola con una carpeta escribible y respaldada.
 
-## Gotchas
-- En la raíz del plugin **toda clase debe ser un hook**: el provider recorre `app/Plugins/*/*.php` y falla con otra
-  clase. Los helpers van en una subcarpeta (`Support/`).
-- La página de plugin solo acepta GET: para escribir se usa la ruta de *settings* del plugin y la página vuelca
-  `settings['pending']` al eventlog en el redirect.
-- PHP-FPM con `opcache.revalidate_freq=60`: después de editar el PHP, esperar ~1 min (o reiniciar) antes de probar.
-- **Un hook no puede devolver JSON lanzando una excepción** (p. ej. `HttpResponseException`): el
-  `PluginManager` atrapa toda excepción de un hook y **desactiva el plugin**. Reactivar con `lnms plugin:enable Bitacora`.
-- `collect()->map('intval')` es un bug: Laravel pasa la clave como segundo argumento y `intval("5", 1)` (base 1)
-  devuelve 0. Usar `map(fn ($v) => (int) $v)`.
-- LibreNMS pone `<base href="/">`: los links relativos (`?estado=…`) van a la raíz. Usar `url('plugin/Bitacora')`.
-- Un incidente está cerrado si su último CIERRE es posterior a su última APERTURA: las notas posteriores
-  (post-mortem) no lo reabren.
+**Al actualizar desde 0.1.x:** agregar el segundo mount y recrear el contenedor. La primera visita incorpora lo que quede en el eventlog. Lo ya purgado se
+puede recuperar de un respaldo de la base con `cli/importar.php`. Después de cambiar el PHP conviene reiniciar el contenedor: opcache tarda hasta 60 s.
 
-## Límites de la beta
-- Sin reportes de MTTR/causas todavía (los datos están: duración y causa tipificada por incidente).
-- Solo administradores registran (`plugin.admin`).
-- Sin asociación explícita alerta↔incidente (idea para una próxima versión: leer el código `INC-…` en la nota del Ack de cada alerta).
+## Quién puede qué
+Leer: `global-read`. Registrar: `plugin.admin`. Las filas que llegan por el eventlog se aceptan solo si su usuario puede registrar; las que no tienen un usuario
+de LibreNMS son escrituras internas del servidor y se aceptan.
+
+## Consola
+```bash
+P=app/Plugins/Bitacora/cli   # docker exec -u librenms <contenedor> php …
+php $P/sincronizar.php                        # incorpora lo nuevo del eventlog y congela alertas (una línea JSON)
+php $P/importar.php archivo.json --simular    # {"entradas":[filas del eventlog], "equipos":{"12":"nombre"}}
+php $P/borrar.php INC-2026-010 --confirmar    # solo para pruebas: el código no se vuelve a usar
+```
+
+## Archivos
+`incidentes/*.json` es la fuente de verdad. `indice.json` y `resumen.json` se pueden borrar: se regeneran. `estado.json` guarda el contador de códigos, que nunca
+retrocede. Un archivo dañado no rompe la página: se avisa, no se sobrescribe, y se restaura desde el respaldo.
+
+## Desarrollo
+Pruebas sin LibreNMS ni base: `php pruebas/correr.php [filtro]`.
+- En la raíz del plugin **toda clase debe ser un hook**: cualquier otra rompe toda la interfaz. Lo demás va en subcarpetas.
+- Una excepción en un hook **desactiva el plugin** (`lnms plugin:enable Bitacora` lo reactiva). Un error en `menu.blade.php` rompe todas las páginas.
+- La página de un plugin v2 solo acepta GET. Para registrar se usa la ruta estándar de plugins v1 (`POST plugin/v1/Bitacora`), que incluye `ruta/Bitacora.inc.php` con sesión y CSRF.
+- LibreNMS pone `<base href="/">`: usar siempre `url()`.
 
 ## Versiones
-- **0.1 (beta, 2026-10-16):** registro de apertura/nota/cierre con causa, búsqueda de equipos por
-  nombre/IP/sitio, asociación automática de alertas, panel por equipo, acciones según el estado del incidente.
-  Probado en LibreNMS 26.9.1.1 con incidentes reales.
-- **0.1.1 (beta, 2026-10-18):** el formulario **no pierde lo escrito** si hay un error (vuelve con los datos y el
-  mensaje); validación en el navegador antes de enviar (código, equipos, causa, descripción); el campo *Código*
-  sugiere los incidentes existentes; no permite notas ni cierres sobre un incidente inexistente; contador de caracteres.
+- **0.2.0 (2026-12):** almacén propio y permanente; códigos que nunca se repiten; registro a nombre de quien lo envía, sin pisarse ni duplicarse; una fecha futura da
+  error y una vieja se acepta; el texto con `<` ya no se recorta; alertas y nombres de equipos congelados; paginación; menú liviano.
+- **0.1.1 (2026-10-18):** el formulario no pierde lo escrito si hay un error; validación previa; sugerencias de código.
+- **0.1 (beta, 2026-10-16):** primera versión, sobre el eventlog.

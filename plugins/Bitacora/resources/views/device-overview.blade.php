@@ -8,7 +8,7 @@
         @forelse($incidents as $i)
             <div class="tw:px-4 tw:py-2">
                 <span class="label label-{{ $i['status'] === 'abierto' ? 'danger' : 'success' }}">{{ $i['status'] }}</span>
-                <a href="{{ url('plugin/Bitacora') }}?estado=todos#{{ $i['code'] }}"><strong>{{ $i['code'] }}</strong></a>
+                <a href="{{ url('plugin/Bitacora') }}?ver={{ urlencode($i['code']) }}"><strong>{{ $i['code'] }}</strong></a>
                 · {{ $i['title'] }}
                 <span class="text-muted">· {{ $i['opened'] }} · {{ $i['duration'] }} · {{ count($i['devices']) }} equipo(s)</span>
             </div>

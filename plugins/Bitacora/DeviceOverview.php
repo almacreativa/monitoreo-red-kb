@@ -18,10 +18,16 @@ class DeviceOverview extends DeviceOverviewHook
 
     public function data(\App\Models\Device $device): array
     {
+        try {
+            $incidents = Incidents::deEquipo($device->device_id);
+        } catch (\Throwable) {
+            $incidents = [];
+        }
+
         return [
             'title' => 'Bitácora de incidencias',
             'device' => $device,
-            'incidents' => Incidents::all($device->device_id)->sortBy(fn ($i) => $i['status'] === 'abierto' ? 0 : 1)->take(5),
+            'incidents' => $incidents,
         ];
     }
 }

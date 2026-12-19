@@ -5,12 +5,14 @@
 
 namespace App\Plugins\Bitacora;
 
-use App\Plugins\Bitacora\Support\Incidents;
 use App\Models\Device;
 use App\Models\DeviceGroup;
+use App\Plugins\Bitacora\Support\Incidents;
 use App\Plugins\Hooks\PageHook;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Str;
 
-// Página "Bitácora": incidentes agrupados por código + formulario de registro.
+// Página "Bitácora": incidentes paginados, ficha única (?ver=) y formulario de registro.
 class Page extends PageHook
 {
     public function authorize(\Illuminate\Contracts\Auth\Authenticatable $user): bool
@@ -20,34 +22,176 @@ class Page extends PageHook
 
     public function data(): array
     {
-        $flush = Incidents::flushPending();
-        $filter = request('estado', 'abierto');
-        $incidents = Incidents::all();
+        $user = auth()->user();
+        $canWrite = (bool) ($user?->can('plugin.admin'));
 
-        return [
+        $old = session('bitacora_old', []);
+        if (! is_array($old)) {
+            $old = [];
+        }
+        $messages = session('bitacora_errors', []);
+        if (! is_array($messages)) {
+            $messages = $messages ? [$messages] : [];
+        }
+        $ok = session('bitacora_ok');
+        $avisoRegistro = session('bitacora_aviso');
+
+        $filter = (string) request('estado', 'abierto');
+        if (! in_array($filter, ['abierto', 'cerrado', 'todos'], true)) {
+            $filter = 'abierto';
+        }
+        $pagina = max(1, (int) request('pagina', 1));
+        $ver = strtoupper(trim((string) request('ver', '')));
+        if ($ver !== '' && ! preg_match(Incidents::CODE_RE, $ver)) {
+            $ver = '';
+        }
+        $ver = $ver !== '' ? $ver : null;
+        $preset = $ver ?? strtoupper(trim((string) request('code', '')));
+        if ($preset === '') {
+            $preset = null;
+        }
+
+        $data = [
             'title' => 'Bitácora de incidencias',
-            'messages' => $flush['messages'],
-            'old' => $flush['old'] ?? [],
-            'incidentList' => $incidents->map(fn ($i) => ['code' => $i['code'], 'status' => $i['status'],
-                'title' => \Illuminate\Support\Str::limit($i['title'], 70)])->values(),
+            'messages' => $messages,
+            'ok' => $ok,
+            'aviso' => null,
+            'rechazos' => [],
+            'avisoRegistro' => $avisoRegistro,
+            'old' => $old,
             'filter' => $filter,
-            'incidents' => $filter === 'todos' ? $incidents : $incidents->where('status', $filter)->values(),
-            'counts' => $incidents->countBy('status'),
-            'canWrite' => auth()->user()->can('plugin.admin'),
-            'nextCode' => Incidents::nextCode(),
+            'incidentList' => [],
+            'incidents' => [],
+            'counts' => ['abierto' => 0, 'cerrado' => 0, 'todos' => 0],
+            'pagina' => $pagina,
+            'paginas' => 1,
+            'total' => 0,
+            'ver' => $ver,
+            'unico' => null,
+            'preset' => $preset,
+            'presetIncident' => null,
+            'canWrite' => $canWrite,
+            'nextCode' => '',
             'actions' => Incidents::ACTIONS,
             'causes' => Incidents::CAUSES,
-            'groups' => DeviceGroup::orderBy('name')->get(['id', 'name']),
-            'preset' => request('code'),
-            'presetIncident' => request('code') ? $incidents->firstWhere('code', request('code')) : null,
-            'deviceIndex' => auth()->user()->can('plugin.admin') ? self::deviceIndex() : [],
+            'groups' => [],
+            'deviceIndex' => [],
+            'clave' => (string) ($old['clave'] ?? '') ?: bin2hex(random_bytes(8)),
         ];
+
+        try {
+            Incidents::sincronizar(false);
+        } catch (\Throwable $e) {
+            $data['aviso'] = 'No se pudo sincronizar la Bitácora con el eventlog; se muestra la lista guardada.';
+            try {
+                Log::warning('Bitácora: sincronización falló: ' . $e->getMessage());
+            } catch (\Throwable) {
+            }
+        }
+
+        try {
+            $almacen = Incidents::almacen();
+            $indice = $almacen->indice();
+            foreach ($indice as $clave => $item) {
+                $c = (string) ($item['codigo'] ?? $clave);
+                $data['incidentList'][] = [
+                    'code' => $c,
+                    'status' => (string) ($item['estado'] ?? 'abierto'),
+                    'title' => Str::limit((string) ($item['titulo'] ?? ''), 70),
+                ];
+            }
+
+            if ($canWrite) {
+                try {
+                    $data['nextCode'] = $almacen->proximoCodigo((int) date('Y'));
+                } catch (\Throwable) {
+                    $data['nextCode'] = '';
+                }
+                $corruptos = $almacen->corruptos();
+                $limite = now()->subDays(30)->format('Y-m-d H:i:s');
+                $rechazos = array_filter($almacen->estado()['rechazados'], fn ($r) => ($r['fecha'] ?? '') >= $limite);
+                $data['rechazos'] = array_slice(array_reverse($rechazos), 0, 20);
+                if (count($corruptos) || count($rechazos)) {
+                    $partes = [];
+                    if (count($corruptos)) {
+                        $partes[] = count($corruptos) . ' archivo(s) corrupto(s)';
+                    }
+                    if (count($rechazos)) {
+                        $partes[] = count($rechazos) . ' entrada(s) del eventlog que no se pudieron tomar (últimos 30 días)';
+                    }
+                    $data['aviso'] = 'Almacén de la Bitácora: ' . implode(' y ', $partes) . '.';
+                }
+            }
+
+            if ($ver !== null) {
+                $unico = Incidents::ver($ver);
+                $data['unico'] = $unico;
+                if ($unico !== null) {
+                    $data['incidents'] = [$unico];
+                    $data['total'] = 1;
+                    $data['pagina'] = 1;
+                    $data['paginas'] = 1;
+                    $data['presetIncident'] = [
+                        'code' => $unico['code'],
+                        'status' => $unico['status'],
+                        'title' => $unico['title'],
+                    ];
+                }
+            } else {
+                $lista = Incidents::lista($filter, $pagina, 20);
+                $data['incidents'] = $lista['incidentes'];
+                $data['counts'] = $lista['counts'];
+                $data['pagina'] = $lista['pagina'];
+                $data['paginas'] = $lista['paginas'];
+                $data['total'] = $lista['total'];
+                if ($preset !== null) {
+                    foreach ($indice as $clave => $item) {
+                        if ((string) ($item['codigo'] ?? $clave) === $preset) {
+                            $data['presetIncident'] = [
+                                'code' => $preset,
+                                'status' => (string) ($item['estado'] ?? 'abierto'),
+                                'title' => (string) ($item['titulo'] ?? ''),
+                            ];
+                            break;
+                        }
+                    }
+                }
+            }
+        } catch (\Throwable $e) {
+            $data['aviso'] = 'No se pudo acceder al almacén de la Bitácora; la lista se muestra vacía.';
+            $data['incidents'] = [];
+            $data['incidentList'] = [];
+            $data['unico'] = null;
+            $data['presetIncident'] = null;
+            $data['total'] = 0;
+            $data['pagina'] = 1;
+            $data['paginas'] = 1;
+            $data['nextCode'] = '';
+            try {
+                Log::warning('Bitácora: lectura del almacén falló: ' . $e->getMessage());
+            } catch (\Throwable) {
+            }
+        }
+
+        if ($canWrite) {
+            try {
+                $data['groups'] = DeviceGroup::orderBy('name')->get(['id', 'name']);
+            } catch (\Throwable) {
+                $data['groups'] = [];
+            }
+            try {
+                $data['deviceIndex'] = self::deviceIndex();
+            } catch (\Throwable) {
+                $data['deviceIndex'] = [];
+            }
+        }
+
+        return $data;
     }
 
     /**
      * Índice compacto para el buscador del formulario (se filtra en el navegador, de a 30 resultados).
      * Incluye nombre visible (nomenclatura), hostname, sysName, IP y ubicación. Respeta permisos.
-     * Nota: un hook no puede devolver JSON lanzando una excepción: LibreNMS desactiva el plugin.
      */
     private static function deviceIndex(): array
     {
