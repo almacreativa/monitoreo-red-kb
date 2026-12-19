@@ -33,6 +33,9 @@ INC-2026-014 · corte de fibra tramo norte · responsable: <técnico> · causa: 
 
 Sirve para empezar **hoy** y crear el hábito. Su límite: depende de la disciplina y no da reportes.
 
+> **Con el plugin [`plugins/Bitacora`](../plugins/Bitacora)** esta convención queda automatizada: el código en la nota del Ack suma la alerta al incidente, el historial es
+> permanente y hay reportes (MTTR, causas, equipos).
+
 ## 3. Herramientas externas (self-hosted, gratis)
 
 | Herramienta | Integración | ¿Agrupa alertas en un incidente? | Comentario |
