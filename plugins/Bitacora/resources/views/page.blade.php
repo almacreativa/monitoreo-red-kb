@@ -86,11 +86,47 @@
                             @endforelse
                         </table>
 
-                        <strong>Alertas de esos equipos durante el incidente ({{ count($i['alerts']) }})</strong>
+                        <strong>Alertas de esos equipos durante el incidente ({{ $i['alertsTotal'] }})</strong>
                         <div class="text-muted small" style="margin-bottom:4px">
                             Asociadas automáticamente: alertas de los equipos del incidente desde 30 min antes de la apertura
                             hasta 10 min después del cierre. Para sumar las de otro equipo, agregalo con una nota.
                         </div>
+                        @if(count($i['alertsSummary']))
+                            <table class="table table-condensed" style="width:auto;margin-bottom:8px">
+                                <tr class="text-muted"><td>Disparadas</td><td>Regla</td><td>Equipo</td></tr>
+                                @foreach(array_slice($i['alertsSummary'], 0, 8) as $r)
+                                    <tr><td class="text-right"><strong>{{ $r['n'] }}</strong></td><td>{{ $r['rule'] }}</td><td>{{ $r['device'] }}</td></tr>
+                                @endforeach
+                                @if(count($i['alertsSummary']) > 8)
+                                    <tr><td class="text-right">{{ array_sum(array_column(array_slice($i['alertsSummary'], 8), 'n')) }}</td><td colspan="2">en otras {{ count($i['alertsSummary']) - 8 }} combinaciones de regla y equipo</td></tr>
+                                @endif
+                            </table>
+                        @endif
+                        @if(count($i['alertsMore']))
+                            <details style="margin-bottom:8px"><summary style="cursor:pointer">Ver las {{ count($i['alertsMore']) }} alertas anteriores</summary>
+                                @if($i['alertsTotal'] > count($i['alertsMore']) + count($i['alerts']))
+                                    <div class="text-muted small">Hay {{ $i['alertsTotal'] }} en total: se muestran las más recientes y se conservan todas.</div>
+                                @endif
+                                <table class="table table-condensed table-striped">
+                                @foreach($i['alertsMore'] as $a)
+                                    <tr>
+                                        <td style="white-space:nowrap">{{ $a['time'] }}</td>
+                                        <td>{{ $a['device'] }}</td>
+                                        <td>{{ $a['rule'] }}</td>
+                                        <td><span class="label label-{{ $a['state'] === 'recuperada' ? 'success' : 'warning' }}">{{ $a['state'] }}</span></td>
+                                    </tr>
+                                @endforeach
+                                </table>
+                            </details>
+                        @endif
+                        @if($i['alertsTotal'] > count($i['alerts']))
+                            <div class="text-muted small">
+                                Las últimas {{ count($i['alerts']) }} de {{ $i['alertsTotal'] }}:
+                                @if(! $ver)
+                                    <a href="{{ url('plugin/Bitacora') }}?ver={{ urlencode($i['code']) }}">ver todas en la ficha</a>
+                                @endif
+                            </div>
+                        @endif
                         @if(count($i['alerts']))
                             <table class="table table-condensed table-striped">
                                 @foreach($i['alerts'] as $a)
@@ -228,7 +264,7 @@
                 <div class="panel-body text-muted small">
                     Los registros se guardan en el almacén propio de la Bitácora y se copian al <a href="{{ url('eventlog') }}">eventlog</a> de los equipos elegidos
                     (tipo <code>incidencia</code>, referencia = código). Un mismo código en varios equipos agrupa sus alertas
-                    en un solo incidente; sus alertas se asocian solas por equipo y período. Bitácora 0.2.0.
+                    en un solo incidente; sus alertas se asocian solas por equipo y período. Bitácora 0.3.0.
                 </div>
             </div>
         </div>

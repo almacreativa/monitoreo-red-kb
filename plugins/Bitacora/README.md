@@ -1,4 +1,4 @@
-# Plugin local "Bitácora" para LibreNMS — 0.2.0
+# Plugin local "Bitácora" para LibreNMS — 0.3.0
 
 Bitácora de incidencias **dentro de LibreNMS**, sin tablas propias ni plataforma externa.
 
@@ -30,6 +30,27 @@ puede recuperar de un respaldo de la base con `cli/importar.php`. Después de ca
 Leer: `global-read`. Registrar: `plugin.admin`. Las filas que llegan por el eventlog se aceptan solo si su usuario puede registrar; las que no tienen un usuario
 de LibreNMS son escrituras internas del servidor y se aceptan.
 
+## Desde otra máquina
+`cliente/bitacora` es un solo archivo (Python ≥3.9, sin dependencias) que usa la API nativa de LibreNMS. Copiarlo al `PATH` y configurar `~/.config/bitacora/config` con permisos 600:
+```
+BITACORA_URL=http://librenms.ejemplo.test:8000
+BITACORA_TOKEN=…        # un token propio por máquina o persona (LibreNMS → API)
+```
+```bash
+bitacora abrir -e router-norte -e olt-centro "Corte de fibra entre norte y centro"   # imprime INC-AAAA-NNN
+bitacora nota INC-2026-012 "Cuadrilla en camino"
+bitacora cerrar INC-2026-012 --causa fibra "Empalme reparado"
+bitacora listar; bitacora ver INC-2026-012
+```
+- El código lo asigna el servidor al incorporar la entrada: `abrir` espera hasta 3 minutos. Si se corta la red a mitad de un envío, se reintenta con `--clave` sin duplicar.
+- El usuario del token necesita poder registrar. Si no puede, LibreNMS acepta el envío pero la Bitácora lo rechaza: queda a la vista en la página y `ver` no lo muestra.
+- `listar` y `ver` leen el eventlog: solo alcanzan lo que LibreNMS todavía no purgó. El historial completo está en la página.
+
+**Sin el cliente:** `POST /api/v0/devices/{equipo}/eventlog` con `{"type":"incidencia","reference":"NUEVO","text":"[APERTURA #clave-unica] texto"}`. Con la misma clave en varios
+equipos es un solo incidente; después, `reference` pasa a tener el código. Notas y cierres: `[NOTA] …`, `[CIERRE · causa: fibra] …` con `reference` = código.
+
+**Sincronización periódica:** la página incorpora lo nuevo al abrirse. Para no depender de eso, correr `cli/sincronizar.php` cada 1–5 minutos (cron, systemd, Dagu…).
+
 ## Consola
 ```bash
 P=app/Plugins/Bitacora/cli   # docker exec -u librenms <contenedor> php …
@@ -43,13 +64,15 @@ php $P/borrar.php INC-2026-010 --confirmar    # solo para pruebas: el código no
 retrocede. Un archivo dañado no rompe la página: se avisa, no se sobrescribe, y se restaura desde el respaldo.
 
 ## Desarrollo
-Pruebas sin LibreNMS ni base: `php pruebas/correr.php [filtro]`.
+Pruebas sin LibreNMS ni base: `php pruebas/correr.php [filtro]` y `python3 -m unittest discover -s cliente/pruebas`.
 - En la raíz del plugin **toda clase debe ser un hook**: cualquier otra rompe toda la interfaz. Lo demás va en subcarpetas.
 - Una excepción en un hook **desactiva el plugin** (`lnms plugin:enable Bitacora` lo reactiva). Un error en `menu.blade.php` rompe todas las páginas.
 - La página de un plugin v2 solo acepta GET. Para registrar se usa la ruta estándar de plugins v1 (`POST plugin/v1/Bitacora`), que incluye `ruta/Bitacora.inc.php` con sesión y CSRF.
 - LibreNMS pone `<base href="/">`: usar siempre `url()`.
 
 ## Versiones
+- **0.3.0 (2026-12):** cliente remoto `bitacora`, aperturas por API con código asignado por el servidor, sincronización periódica. Reutilizar una clave con otro texto ya no pierde
+  la entrada; el texto largo que llega por el eventlog se conserva entero; las alertas se muestran resumidas (totales y últimas 10) y completas en la ficha; duración en español.
 - **0.2.0 (2026-12):** almacén propio y permanente; códigos que nunca se repiten; registro a nombre de quien lo envía, sin pisarse ni duplicarse; una fecha futura da
   error y una vieja se acepta; el texto con `<` ya no se recorta; alertas y nombres de equipos congelados; paginación; menú liviano.
 - **0.1.1 (2026-10-18):** el formulario no pierde lo escrito si hay un error; validación previa; sugerencias de código.

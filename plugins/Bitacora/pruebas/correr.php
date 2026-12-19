@@ -24,8 +24,10 @@ spl_autoload_register(static function (string $clase): void {
 
 use App\Plugins\Bitacora\Support\Almacen;
 use App\Plugins\Bitacora\Support\AlmacenException;
+use App\Plugins\Bitacora\Support\Incidents;
 use App\Plugins\Bitacora\Support\Ingesta;
 use App\Plugins\Bitacora\Support\Modelo;
+use App\Plugins\Bitacora\Support\Reportes;
 
 function afirmar(bool $condicion, string $mensaje = ''): void
 {
@@ -763,6 +765,40 @@ caso('ingesta: la copia en el eventlog de una entrada con clave no se duplica', 
     igual([9], $a->leer('INC-2026-001')['entradas'][0]['eventos']);
 });
 
+caso('ingesta: clave reutilizada con otro texto no pierde nada', static function (string $dir) use ($nombresEquipo, $todosAutorizados): void {
+    $a = new Almacen($dir);
+    $ing = new Ingesta($a);
+    $t = '2026-12-03 08:00:00';
+    $filas = [
+        fila(1, 1, $t, '[APERTURA #clave123] uno', 'NUEVO', 'u'), fila(2, 1, $t, '[APERTURA #clave123] dos', 'NUEVO', 'u'),
+        fila(3, 2, $t, '[APERTURA #clave123] uno', 'NUEVO', 'u'), fila(4, 2, $t, '[APERTURA #clave123] dos', 'NUEVO', 'u'),
+        fila(5, 1, $t, '[NOTA #clave456] a', 'INC-2026-001', 'u'), fila(6, 1, $t, '[NOTA #clave456] b', 'INC-2026-001', 'u'),
+        fila(7, 1, $t, '[CIERRE · causa: otro #clave789] c', 'INC-2026-001', 'u'), fila(8, 1, $t, '[CIERRE · causa: fibra #clave789] c', 'INC-2026-001', 'u'),
+    ];
+    $r = $ing->procesar($filas, $nombresEquipo, $todosAutorizados);
+    igual([1 => 'INC-2026-001', 2 => 'INC-2026-002', 3 => 'INC-2026-001', 4 => 'INC-2026-002'], $r['asignaciones']);
+    igual(['uno', 'a', 'b', 'c', 'c'], array_column($a->leer('INC-2026-001')['entradas'], 'texto'));
+    igual([2, 1], [count($a->leer('INC-2026-002')['entradas'][0]['equipos']), count($a->leer('INC-2026-002')['entradas'])]);
+    $r = $ing->procesar($filas, $nombresEquipo, $todosAutorizados);
+    igual([0, 0], [$r['nuevas'], $r['unidas']], 'reprocesar no cambia nada');
+});
+
+caso('alertas: resumen, últimas a la vista y tope sin ocultar el total', static function (): void {
+    $al = static fn (int $n): array => $n < 1 ? [] : array_map(static fn (int $i): array => ['id' => $i, 'rule' => $i % 3 ? 'caída' : 'puerto', 'device' => 'eq1',
+        'state' => $i % 2 ? 'disparada' : 'recuperada'], range(1, $n));
+    foreach ([0, 1, 10] as $n) {
+        $r = Incidents::repartirAlertas($al($n), true);
+        igual([$n, $n, [], []], [$r['alertsTotal'], count($r['alerts']), $r['alertsMore'], $r['alertsSummary']], "con {$n}");
+    }
+    $r = Incidents::repartirAlertas($al(12), true);
+    igual([range(3, 12), [1, 2]], [array_column($r['alerts'], 'id'), array_column($r['alertsMore'], 'id')]);
+    igual([['caída', 4], ['puerto', 2]], array_map(static fn ($g) => [$g['rule'], $g['n']], $r['alertsSummary']));
+    $r = Incidents::repartirAlertas($al(2500), false);
+    igual([2500, 10, 0, 1250], [$r['alertsTotal'], count($r['alerts']), count($r['alertsMore']), array_sum(array_column($r['alertsSummary'], 'n'))]);
+    $r = Incidents::repartirAlertas($al(2500), true);
+    igual(range(501, 2500), array_column(array_merge($r['alertsMore'], $r['alerts']), 'id'), 'las más recientes, en orden y sin repetir');
+});
+
 caso('ingesta: laxo, rescate y union con eventlog vivo', static function (string $dir): void {
     $a = new Almacen($dir);
     $ing = new Ingesta($a);
@@ -1000,6 +1036,612 @@ caso('rendimiento: 1000 incidentes de 10 entradas', static function (string $dir
     afirmar(is_array($crudo) && isset($crudo['INC-2026-500']), 'agregar no regenera el índice releyendo los 1000 archivos');
     echo sprintf("  ms: regenerarIndice=%.2f resumen=%.2f indice=%.2f agregar=%.2f agregar2=%.2f\n",
         $msRegen, $msResumen, $msIndice, $msAgregar, $msAgregar2);
+});
+
+// ---------------------------------------------------------------- Reportes
+
+function itemReporte(string $codigo, array $intervalos, array $extra = []): array
+{
+    $abierto = (string) ($intervalos[0][0] ?? '');
+    $ultimo = $intervalos === [] ? null : $intervalos[count($intervalos) - 1];
+    $cerrado = ($ultimo !== null && ($ultimo[1] ?? null) !== null) ? (string) $ultimo[1] : null;
+    $segundos = null;
+    if ($cerrado !== null) {
+        $segundos = 0;
+        foreach ($intervalos as $iv) {
+            $segundos += (int) strtotime((string) $iv[1]) - (int) strtotime((string) $iv[0]);
+        }
+    }
+
+    return array_merge([
+        'codigo' => $codigo,
+        'titulo' => $codigo,
+        'estado' => $cerrado !== null ? 'cerrado' : 'abierto',
+        'abierto' => $abierto,
+        'cerrado' => $cerrado,
+        'causa' => null,
+        'segundos' => $segundos,
+        'intervalos' => $intervalos,
+        'equipos' => [],
+        'n_entradas' => 1,
+        'alertas_congeladas' => false,
+    ], $extra);
+}
+
+/** Índice de referencia para los totales (cada duración anotada a mano). */
+function indiceTotales(): array
+{
+    // 001: 08:00→09:00 = 3600 s
+    // 002: 2026-12-02 23:30 → 2026-12-03 00:30 = 3600 s (cruza el día)
+    // 003: 10:00→10:30 (1800) + reapertura 11:00→12:00 (3600) = 5400 s; el hueco 10:30→11:00 no cuenta
+    // 004: abierto 2026-12-31 23:00; a las 2027-01-01 01:00 lleva 7200 s de antigüedad
+    // 2027-001: 00:00→00:10 = 600 s
+    $items = [
+        itemReporte('INC-2026-001', [['2026-12-01 08:00:00', '2026-12-01 09:00:00']], [
+            'titulo' => 'sin enlace', 'causa' => 'Energía',
+            'equipos' => [['id' => 12, 'nombre' => 'router-1'], ['id' => 13, 'nombre' => 'sw-1']],
+        ]),
+        itemReporte('INC-2026-002', [['2026-12-02 23:30:00', '2026-12-03 00:30:00']], [
+            'titulo' => 'fibra cortada', 'causa' => 'Fibra / enlace',
+            'equipos' => [['id' => 12, 'nombre' => 'router-1']],
+        ]),
+        itemReporte('INC-2026-003', [
+            ['2026-12-03 10:00:00', '2026-12-03 10:30:00'],
+            ['2026-12-03 11:00:00', '2026-12-03 12:00:00'],
+        ], [
+            'titulo' => 'hardware intermitente', 'causa' => 'Hardware',
+            'equipos' => [['id' => 13, 'nombre' => 'sw-1']],
+        ]),
+        itemReporte('INC-2026-004', [['2026-12-31 23:00:00', null]], [
+            'titulo' => 'sigue caído',
+            'equipos' => [['id' => 12, 'nombre' => 'router-1']],
+        ]),
+        itemReporte('INC-2027-001', [['2027-01-01 00:00:00', '2027-01-01 00:10:00']], [
+            'titulo' => 'madrugada', 'causa' => 'Otro',
+            'equipos' => [['id' => 14, 'nombre' => 'ap-1']],
+        ]),
+    ];
+
+    return array_column($items, null, 'codigo');
+}
+
+caso('reportes: totales, media, mediana, maximo y abiertos', static function (): void {
+    $idx = indiceTotales();
+    $r = Reportes::calcular($idx, null, null, '2027-01-01 01:00:00');
+    igual(null, $r['desde']);
+    igual(null, $r['hasta']);
+    igual(5, $r['total']);
+    igual(4, $r['cerrados']);
+    igual(1, $r['abiertos']);
+    // suma = 3600 + 3600 + 5400 + 600 = 13200; media = 13200 / 4 = 3300
+    igual(13200, $r['suma']);
+    igual(3300, $r['media']);
+    // ordenadas [600, 3600, 3600, 5400]; par → (3600 + 3600) / 2 = 3600
+    igual(3600, $r['mediana']);
+    igual(['codigo' => 'INC-2026-003', 'segundos' => 5400], $r['maximo']);
+    igual([], $r['excluidos']);
+    igual([[
+        'codigo' => 'INC-2026-004',
+        'titulo' => 'sigue caído',
+        'abierto' => '2026-12-31 23:00:00',
+        // 2026-12-31 23:00 → 2027-01-01 01:00 = 2 h = 7200 s
+        'antiguedad' => 7200,
+    ]], $r['abiertos_lista']);
+});
+
+caso('reportes: rango por dia inclusive y bordes de mes', static function (): void {
+    $idx = indiceTotales();
+    $ahora = '2027-01-01 01:00:00';
+
+    // 2 y 3 de diciembre: 002 (abrió el 2 a las 23:30) y 003; suma 3600 + 5400 = 9000
+    $r = Reportes::calcular($idx, '2026-12-02', '2026-12-03', $ahora);
+    igual(['2026-12-02', '2026-12-03'], [$r['desde'], $r['hasta']]);
+    igual(2, $r['total']);
+    igual(2, $r['cerrados']);
+    igual(0, $r['abiertos']);
+    igual(9000, $r['suma']);
+    igual(4500, $r['media']);
+    igual(4500, $r['mediana'], '(3600 + 5400) / 2');
+    igual(['codigo' => 'INC-2026-003', 'segundos' => 5400], $r['maximo']);
+
+    // hasta el 2 entran 001 (abrió el 1) y 002 (003 abrió el 3): 3600 + 3600 = 7200
+    $r = Reportes::calcular($idx, null, '2026-12-02', $ahora);
+    igual(2, $r['total']);
+    igual(7200, $r['suma']);
+    igual(3600, $r['media']);
+    igual(3600, $r['mediana'], '(3600 + 3600) / 2');
+
+    // diciembre completo: 001, 002, 003 y 004; 2027-001 queda afuera
+    $r = Reportes::calcular($idx, '2026-12-01', '2026-12-31', $ahora);
+    igual(4, $r['total']);
+    igual(3, $r['cerrados']);
+    igual(1, $r['abiertos']);
+    igual(3600 + 3600 + 5400, $r['suma']);
+    igual(4200, $r['media'], '12600 / 3');
+    igual(3600, $r['mediana'], 'ordenadas [3600, 3600, 5400] → 3600');
+
+    // rango de un solo día en el borde del mes
+    $r = Reportes::calcular($idx, '2026-12-31', '2026-12-31', $ahora);
+    igual(1, $r['total']);
+    igual(1, $r['abiertos']);
+    igual(0, $r['cerrados']);
+    igual(null, $r['media']);
+    igual(null, $r['mediana']);
+    igual(null, $r['maximo']);
+    igual(0, $r['suma']);
+    igual(1, count($r['abiertos_lista']));
+
+    // desde/hasta inválidos se ignoran; desde > hasta no trae nada
+    $r = Reportes::calcular($idx, '2026-02-30', 'basura', $ahora);
+    igual([null, null], [$r['desde'], $r['hasta']]);
+    igual(5, $r['total']);
+    igual(0, Reportes::calcular($idx, '2026-12-05', '2026-12-01', $ahora)['total']);
+});
+
+caso('reportes: sin cerrados y excluidos por duracion imposible', static function (): void {
+    $soloAbierto = ['INC-2026-001' => itemReporte('INC-2026-001', [['2026-12-01 08:00:00', null]])];
+    $r = Reportes::calcular($soloAbierto, null, null, '2026-12-01 09:00:00');
+    igual([1, 0, 1], [$r['total'], $r['cerrados'], $r['abiertos']]);
+    igual(null, $r['media']);
+    igual(null, $r['mediana']);
+    igual(null, $r['maximo']);
+    igual(0, $r['suma']);
+
+    $items = [
+        // negativa: cierre 09:00 anterior a apertura 10:00
+        itemReporte('INC-2026-001', [['2026-12-01 10:00:00', '2026-12-01 09:00:00']]),
+        // fecha imposible en el intervalo (la apertura es válida para que entre al período)
+        itemReporte('INC-2026-002', [['2026-02-30 10:00:00', '2026-02-30 11:00:00']], ['abierto' => '2026-12-01 10:00:00']),
+        // abierto con fecha de apertura posterior a ahora
+        itemReporte('INC-2026-003', [['2026-12-02 10:00:00', null]]),
+        // buen incidente: 10:00→11:00 = 3600 s
+        itemReporte('INC-2026-004', [['2026-12-01 10:00:00', '2026-12-01 11:00:00']]),
+        // abierto anormal: sin intervalo pero estado cerrado y segundos null
+        itemReporte('INC-2026-005', [], ['estado' => 'cerrado', 'abierto' => '2026-12-01 08:00:00', 'segundos' => null]),
+    ];
+    $idx = array_column($items, null, 'codigo');
+    $r = Reportes::calcular($idx, null, null, '2026-12-01 12:00:00');
+    igual(['INC-2026-001', 'INC-2026-002', 'INC-2026-003', 'INC-2026-005'], $r['excluidos']);
+    igual(5, $r['total'], 'los excluidos cuentan en total y estado');
+    igual(4, $r['cerrados']);
+    igual(1, $r['abiertos']);
+    igual(0, count($r['abiertos_lista']), 'el único abierto es imposible y no está en la lista');
+    igual(3600, $r['suma'], 'solo suma el bueno');
+    igual(3600, $r['media']);
+    igual(['codigo' => 'INC-2026-004', 'segundos' => 3600], $r['maximo']);
+});
+
+caso('reportes: por causa, por equipo y por mes', static function (): void {
+    $idx = indiceTotales();
+    $r = Reportes::calcular($idx, null, null, '2027-01-01 01:00:00');
+
+    // causas: Hardware 5400; Energía y Fibra empatan 3600 (desempata el nombre);
+    // Otro 600; el abierto va a (abierto) con 0 en los totales de duración
+    igual([
+        ['nombre' => 'Hardware', 'incidentes' => 1, 'cerrados' => 1, 'suma' => 5400, 'media' => 5400, 'mediana' => 5400],
+        ['nombre' => 'Energía', 'incidentes' => 1, 'cerrados' => 1, 'suma' => 3600, 'media' => 3600, 'mediana' => 3600],
+        ['nombre' => 'Fibra / enlace', 'incidentes' => 1, 'cerrados' => 1, 'suma' => 3600, 'media' => 3600, 'mediana' => 3600],
+        ['nombre' => 'Otro', 'incidentes' => 1, 'cerrados' => 1, 'suma' => 600, 'media' => 600, 'mediana' => 600],
+        ['nombre' => '(abierto)', 'incidentes' => 1, 'cerrados' => 0, 'suma' => 0, 'media' => null, 'mediana' => null],
+    ], $r['por_causa']);
+
+    // equipos: INC-001 suma a router-1 y sw-1; router-1 = 3600+3600+abierto (3 inc., 7200 s);
+    // sw-1 = 3600+5400 (2 inc., 9000 s); ap-1 = 600 s. La suma por equipo (16800) supera el total (13200)
+    igual([
+        ['id' => 13, 'nombre' => 'sw-1', 'incidentes' => 2, 'cerrados' => 2, 'suma' => 9000, 'media' => 4500, 'mediana' => 4500],
+        ['id' => 12, 'nombre' => 'router-1', 'incidentes' => 3, 'cerrados' => 2, 'suma' => 7200, 'media' => 3600, 'mediana' => 3600],
+        ['id' => 14, 'nombre' => 'ap-1', 'incidentes' => 1, 'cerrados' => 1, 'suma' => 600, 'media' => 600, 'mediana' => 600],
+    ], $r['por_equipo']);
+
+    // meses: 2026-12 (001,002,003,004): 4 inc., 3 cerrados, suma 12600, media 4200, mediana 3600
+    //         2027-01 (2027-001): 1 inc., 1 cerrado, 600
+    igual([
+        ['mes' => '2026-12', 'incidentes' => 4, 'cerrados' => 3, 'suma' => 12600, 'media' => 4200, 'mediana' => 3600],
+        ['mes' => '2027-01', 'incidentes' => 1, 'cerrados' => 1, 'suma' => 600, 'media' => 600, 'mediana' => 600],
+    ], $r['por_mes']);
+
+    // rango de diciembre: por_mes trae solo diciembre y por_equipo solo los incidentes del rango
+    $r = Reportes::calcular($idx, '2026-12-01', '2026-12-31', '2027-01-01 01:00:00');
+    igual(['2026-12'], array_column($r['por_mes'], 'mes'));
+    $equipos = array_column($r['por_equipo'], null, 'id');
+    igual(['id' => 12, 'nombre' => 'router-1', 'incidentes' => 3, 'cerrados' => 2, 'suma' => 7200, 'media' => 3600, 'mediana' => 3600], $equipos[12]);
+    igual(2, count($equipos), 'ap-1 solo tiene el incidente de 2027');
+});
+
+caso('reportes: meses vacios intermedios, causa nula y abierto con causa', static function (): void {
+    // noviembre 2026: 10 min = 600 s; febrero 2027: 20 min = 1200 s
+    $idx = [
+        'INC-2026-001' => itemReporte('INC-2026-001', [['2026-11-10 10:00:00', '2026-11-10 10:10:00']]),
+        'INC-2027-001' => itemReporte('INC-2027-001', [['2027-02-03 10:00:00', '2027-02-03 10:20:00']], ['causa' => '']),
+        // reabierto: causa del último cierre pero sigue abierto → (abierto)
+        'INC-2027-002' => itemReporte('INC-2027-002', [['2027-02-04 10:00:00', '2027-02-04 11:00:00'], ['2027-02-04 12:00:00', null]], [
+            'estado' => 'abierto', 'causa' => 'Energía', 'segundos' => null,
+        ]),
+    ];
+    $r = Reportes::calcular($idx, null, null, '2027-02-04 12:30:00');
+    igual(['2026-11', '2026-12', '2027-01', '2027-02'], array_column($r['por_mes'], 'mes'));
+    igual(['mes' => '2026-12', 'incidentes' => 0, 'cerrados' => 0, 'suma' => 0, 'media' => null, 'mediana' => null], $r['por_mes'][1]);
+    igual(['mes' => '2027-01', 'incidentes' => 0, 'cerrados' => 0, 'suma' => 0, 'media' => null, 'mediana' => null], $r['por_mes'][2]);
+
+    $causas = array_column($r['por_causa'], null, 'nombre');
+    // INC-2026-001 (causa null → 600 s) e INC-2027-001 (causa '' → 1200 s): 2 incidentes, suma 1800, media 900
+    igual(['nombre' => 'Sin clasificar', 'incidentes' => 2, 'cerrados' => 2, 'suma' => 1800, 'media' => 900, 'mediana' => 900], $causas['Sin clasificar']);
+    igual(1, $causas['(abierto)']['incidentes'], 'reabierto con causa previa va en (abierto)');
+    igual(0, $causas['(abierto)']['cerrados']);
+    igual(0, $causas['(abierto)']['suma'], 'el abierto no aporta duración');
+});
+
+caso('reportes: csv RFC 4180 con BOM, comillas, comas y saltos', static function (): void {
+    $idx = [
+        'INC-2026-010' => itemReporte('INC-2026-010', [['2026-12-01 08:00:00', '2026-12-01 09:30:00']], [
+            'titulo' => 'Corte "total", con coma', 'causa' => 'Energía', 'n_entradas' => 3,
+            'equipos' => [['id' => 10, 'nombre' => 'router-1'], ['id' => 11, 'nombre' => 'sw-1']],
+        ]),
+        'INC-2026-011' => itemReporte('INC-2026-011', [['2026-12-02 08:00:00', null]], [
+            'titulo' => '=1+1', 'n_entradas' => 1, 'equipos' => [],
+        ]),
+        'INC-2026-012' => itemReporte('INC-2026-012', [['2026-12-03 08:00:00', '2026-12-03 08:10:00']], [
+            'titulo' => "linea1\nlinea2", 'causa' => 'Otro', 'n_entradas' => 2,
+            'equipos' => [['id' => 12, 'nombre' => 'ap-1']],
+        ]),
+    ];
+    $csv = Reportes::csv($idx);
+    $esperado = "\xEF\xBB\xBF"
+        . "codigo,estado,titulo,causa,abierto,cerrado,duracion_segundos,duracion_horas,equipos,n_entradas\r\n"
+        // 08:00→09:30 = 90 min = 5400 s = 1.50 h; título con comillas dobladas y coma entre comillas
+        . "INC-2026-010,cerrado,\"Corte \"\"total\"\", con coma\",Energía,2026-12-01 08:00:00,2026-12-01 09:30:00,5400,1.50,router-1; sw-1,3\r\n"
+        // abierto: sin cerrado ni duración; causa (abierto); =1+1 neutralizado
+        . "INC-2026-011,abierto,'=1+1,(abierto),2026-12-02 08:00:00,,,,,1\r\n"
+        // 10 min = 600 s = 0.1666… → 0.17 h; salto de línea dentro de comillas
+        . "INC-2026-012,cerrado,\"linea1\nlinea2\",Otro,2026-12-03 08:00:00,2026-12-03 08:10:00,600,0.17,ap-1,2\r\n";
+    igual($esperado, $csv);
+
+    // el rango filtra por día de apertura inclusive; solo queda la cabecera si no hay filas
+    $soloUno = Reportes::csv($idx, '2026-12-02', '2026-12-02');
+    igual(2, count(explode("\r\n", trim($soloUno))));
+    afirmar(str_contains($soloUno, 'INC-2026-011'));
+    afirmar(! str_contains($soloUno, 'INC-2026-010') && ! str_contains($soloUno, 'INC-2026-012'));
+    $vacio = Reportes::csv($idx, '2025-01-01', '2025-12-31');
+    igual("\xEF\xBB\xBF" . "codigo,estado,titulo,causa,abierto,cerrado,duracion_segundos,duracion_horas,equipos,n_entradas\r\n", $vacio);
+});
+
+caso('reportes: csv neutraliza formulas', static function (): void {
+    $titulos = ['=1+1', '+SUM(A1)', '-2+3', '@cmd', "\t=tab", "\r=cr"];
+    $idx = [];
+    foreach ($titulos as $i => $titulo) {
+        $codigo = sprintf('INC-2026-%03d', 20 + $i);
+        $idx[$codigo] = itemReporte($codigo, [['2026-12-01 08:00:00', '2026-12-01 08:10:00']], ['titulo' => $titulo, 'causa' => 'Otro']);
+    }
+    $csv = Reportes::csv($idx);
+    afirmar(str_contains($csv, "cerrado,'=1+1,Otro,"), '= neutralizado');
+    afirmar(str_contains($csv, "cerrado,'+SUM(A1),Otro,"), '+ neutralizado');
+    afirmar(str_contains($csv, "cerrado,'-2+3,Otro,"), '- neutralizado');
+    afirmar(str_contains($csv, "cerrado,'@cmd,Otro,"), '@ neutralizado');
+    afirmar(str_contains($csv, "cerrado,'\t=tab,Otro,"), 'tabulador inicial neutralizado');
+    afirmar(str_contains($csv, "cerrado,\"'\r=cr\",Otro,"), 'CR inicial neutralizado y entre comillas');
+});
+
+caso('reportes: propiedad con 500 incidentes pseudoaleatorios', static function (): void {
+    // Semilla fija: el mismo conjunto en cada corrida.
+    mt_srand(20261219, MT_RAND_MT19937);
+    $ahora = '2027-03-01 12:00:00';
+    $pool = [1 => 'eq-1', 2 => 'eq-2', 3 => 'eq-3', 4 => 'eq-4', 5 => 'eq-5', 6 => 'eq-6'];
+    $causas = array_values(Modelo::CAUSAS);
+    $idx = [];
+
+    for ($i = 1; $i <= 500; $i++) {
+        $anio = mt_rand(1, 10) === 1 ? 2025 : 2026;
+        $abierto = sprintf('%04d-%02d-%02d %02d:%02d:%02d', $anio, mt_rand(1, 12), mt_rand(1, 28), mt_rand(0, 23), mt_rand(0, 59), mt_rand(0, 59));
+        $t0 = (int) strtotime($abierto);
+        $ids = array_keys($pool);
+        shuffle($ids);
+        $elegidos = array_slice($ids, 0, mt_rand(0, 3));
+        $equipos = [];
+        foreach ($elegidos as $id) {
+            $equipos[] = ['id' => $id, 'nombre' => $pool[$id]];
+        }
+        $tipo = mt_rand(1, 10);
+        $entradas = [];
+        if ($tipo <= 6) {
+            $t1 = $t0 + mt_rand(0, 200000);
+            $entradas[] = entrada($abierto, 'apertura', "inc {$i}", ['equipos' => $equipos]);
+            $entradas[] = entrada(date('Y-m-d H:i:s', $t1), 'cierre', 'listo', [
+                'causa' => mt_rand(1, 5) === 1 ? null : $causas[mt_rand(0, count($causas) - 1)], 'equipos' => [],
+            ]);
+        } elseif ($tipo <= 8) {
+            $t1 = $t0 + mt_rand(0, 50000);
+            $t2 = $t1 + mt_rand(1, 20000);
+            $t3 = $t2 + mt_rand(0, 50000);
+            $entradas[] = entrada($abierto, 'apertura', "inc {$i}", ['equipos' => $equipos]);
+            $entradas[] = entrada(date('Y-m-d H:i:s', $t1), 'cierre', 'primer cierre', ['causa' => $causas[mt_rand(0, 7)], 'equipos' => []]);
+            $entradas[] = entrada(date('Y-m-d H:i:s', $t2), 'apertura', 'reabre', ['equipos' => $equipos]);
+            $entradas[] = entrada(date('Y-m-d H:i:s', $t3), 'cierre', 'cierre final', ['causa' => $causas[mt_rand(0, 7)], 'equipos' => []]);
+        } elseif ($tipo === 9) {
+            $entradas[] = entrada($abierto, 'apertura', "inc {$i}", ['equipos' => $equipos]);
+        } else {
+            $t1 = $t0 + mt_rand(0, 50000);
+            $t2 = $t1 + mt_rand(1, 20000);
+            $entradas[] = entrada($abierto, 'apertura', "inc {$i}", ['equipos' => $equipos]);
+            $entradas[] = entrada(date('Y-m-d H:i:s', $t1), 'cierre', 'cierra', ['causa' => $causas[mt_rand(0, 7)], 'equipos' => []]);
+            $entradas[] = entrada(date('Y-m-d H:i:s', $t2), 'apertura', 'reabre', ['equipos' => $equipos]);
+        }
+        $codigo = sprintf('INC-%04d-%03d', $anio, $i);
+        $d = Modelo::derivar(incidenteDe($codigo, $entradas));
+        unset($d['entradas']);
+        $d['alertas_congeladas'] = false;
+        // Cada tanto se corrompe a mano: duración negativa, apertura futura o fecha imposible.
+        if ($i % 37 === 0 && $d['estado'] === 'cerrado') {
+            $d['intervalos'] = [[$d['intervalos'][0][1], $d['intervalos'][0][0]]];
+        }
+        if ($i % 53 === 0) {
+            $d['abierto'] = '2027-06-01 00:00:00';
+            $d['estado'] = 'abierto';
+            $d['cerrado'] = null;
+            $d['segundos'] = null;
+            $d['intervalos'] = [['2027-06-01 00:00:00', null]];
+        }
+        if ($i % 71 === 0) {
+            $d['abierto'] = '2026-02-30 10:00:00';
+        }
+        $idx[$codigo] = $d;
+    }
+    igual(500, count($idx));
+
+    // Segundo cálculo, escrito de otra forma: sin usar Reportes.
+    $ref = static function (array $indice, ?string $desde, ?string $hasta, string $ahora) use ($pool): array {
+        $fechaOk = static function (?string $t): bool {
+            if ($t === null) {
+                return false;
+            }
+            $d = DateTimeImmutable::createFromFormat('!Y-m-d', $t);
+
+            return $d !== false && $d->format('Y-m-d') === $t;
+        };
+        $ts = static function (?string $t): ?int {
+            if ($t === null || $t === '') {
+                return null;
+            }
+            $d = DateTimeImmutable::createFromFormat('!Y-m-d H:i:s', $t);
+
+            return ($d !== false && $d->format('Y-m-d H:i:s') === $t) ? $d->getTimestamp() : null;
+        };
+        $tsAhora = $ts($ahora);
+        $items = array_values($indice);
+        usort($items, static fn (array $a, array $b): int => strcmp((string) $a['codigo'], (string) $b['codigo']));
+
+        $total = $cerrados = $abiertos = $suma = 0;
+        $duraciones = $maximo = $excluidos = [];
+        $abiertosLista = $incluidos = [];
+        $maximo = null;
+        foreach ($items as $it) {
+            $codigo = (string) $it['codigo'];
+            $abierto = (string) $it['abierto'];
+            $dia = explode(' ', $abierto)[0];
+            if (! $fechaOk($dia)) {
+                $excluidos[] = $codigo;
+                continue;
+            }
+            if ($desde !== null && strcmp($dia, $desde) < 0) {
+                continue;
+            }
+            if ($hasta !== null && strcmp($dia, $hasta) > 0) {
+                continue;
+            }
+            $total++;
+            if (($it['estado'] ?? '') !== 'cerrado') {
+                $abiertos++;
+                $t = $ts($abierto);
+                if ($t === null || $tsAhora === null || $t > $tsAhora) {
+                    $excluidos[] = $codigo;
+                    continue;
+                }
+                $abiertosLista[] = ['codigo' => $codigo, 'titulo' => (string) $it['titulo'], 'abierto' => $abierto, 'antiguedad' => $tsAhora - $t];
+                $incluidos[] = ['abierto' => $abierto, 'estado' => 'abierto', 'causa' => null, 'segundos' => null, 'equipos' => array_values((array) ($it['equipos'] ?? []))];
+                continue;
+            }
+            $cerrados++;
+            $ivs = $it['intervalos'] ?? null;
+            $segundos = null;
+            if (is_array($ivs) && $ivs !== []) {
+                $segundos = 0;
+                foreach ($ivs as $iv) {
+                    if (! is_array($iv) || ! isset($iv[0])) {
+                        $segundos = null;
+                        break;
+                    }
+                    if (($iv[1] ?? null) === null) {
+                        continue;
+                    }
+                    $a = $ts((string) $iv[0]);
+                    $b = $ts((string) $iv[1]);
+                    if ($a === null || $b === null || $b < $a) {
+                        $segundos = null;
+                        break;
+                    }
+                    $segundos += $b - $a;
+                }
+            }
+            if ($segundos === null) {
+                $excluidos[] = $codigo;
+                continue;
+            }
+            $suma += $segundos;
+            $duraciones[] = $segundos;
+            if ($maximo === null || $segundos > $maximo['segundos']) {
+                $maximo = ['codigo' => $codigo, 'segundos' => $segundos];
+            }
+            $incluidos[] = ['abierto' => $abierto, 'estado' => 'cerrado', 'causa' => $it['causa'] ?? null, 'segundos' => $segundos, 'equipos' => array_values((array) ($it['equipos'] ?? []))];
+        }
+        usort($abiertosLista, static fn (array $a, array $b): int => [$b['antiguedad'], $a['codigo']] <=> [$a['antiguedad'], $b['codigo']]);
+        sort($duraciones);
+        $n = count($duraciones);
+        $mediana = null;
+        if ($n > 0) {
+            $mediana = $n % 2 === 1 ? $duraciones[intdiv($n, 2)] : (int) round(($duraciones[$n / 2 - 1] + $duraciones[$n / 2]) / 2);
+        }
+
+        $stats = static function (array $lista): array {
+            $cd = [];
+            $sm = 0;
+            foreach ($lista as $x) {
+                if ($x['estado'] === 'cerrado' && $x['segundos'] !== null) {
+                    $cd[] = $x['segundos'];
+                    $sm += $x['segundos'];
+                }
+            }
+            sort($cd);
+            $k = count($cd);
+            $med = $k === 0 ? null : ($k % 2 === 1 ? $cd[intdiv($k, 2)] : (int) round(($cd[$k / 2 - 1] + $cd[$k / 2]) / 2));
+
+            return ['incidentes' => count($lista), 'cerrados' => $k, 'suma' => $sm, 'media' => $k > 0 ? (int) round($sm / $k) : null, 'mediana' => $med];
+        };
+
+        $gCausa = [];
+        foreach ($incluidos as $x) {
+            if ($x['estado'] === 'abierto') {
+                $nombre = '(abierto)';
+            } else {
+                $c = trim((string) $x['causa']);
+                $nombre = $c !== '' ? $c : 'Sin clasificar';
+            }
+            $gCausa[$nombre][] = $x;
+        }
+        $porCausa = [];
+        foreach ($gCausa as $nombre => $lista) {
+            $porCausa[] = ['nombre' => (string) $nombre] + $stats($lista);
+        }
+        usort($porCausa, static function (array $a, array $b): int {
+            if ($a['suma'] !== $b['suma']) {
+                return $b['suma'] <=> $a['suma'];
+            }
+            if ($a['incidentes'] !== $b['incidentes']) {
+                return $b['incidentes'] <=> $a['incidentes'];
+            }
+
+            return strcmp($a['nombre'], $b['nombre']);
+        });
+
+        $gEquipo = [];
+        $nombres = [];
+        foreach ($incluidos as $x) {
+            $map = [];
+            foreach ($x['equipos'] as $eq) {
+                if (! is_array($eq) || ! array_key_exists('id', $eq)) {
+                    continue;
+                }
+                $id = $eq['id'];
+                $nom = (string) ($eq['nombre'] ?? '');
+                if (! array_key_exists($id, $map) || $nom !== '') {
+                    $map[$id] = $nom;
+                }
+            }
+            foreach ($map as $id => $nom) {
+                $gEquipo[$id][] = $x;
+                if ($nom !== '') {
+                    $nombres[$id] = $nom;
+                }
+            }
+        }
+        $porEquipo = [];
+        foreach ($gEquipo as $id => $lista) {
+            $porEquipo[] = ['id' => $id, 'nombre' => $nombres[$id] ?? "equipo {$id}"] + $stats($lista);
+        }
+        usort($porEquipo, static function (array $a, array $b): int {
+            if ($a['suma'] !== $b['suma']) {
+                return $b['suma'] <=> $a['suma'];
+            }
+            if ($a['incidentes'] !== $b['incidentes']) {
+                return $b['incidentes'] <=> $a['incidentes'];
+            }
+
+            return $a['id'] <=> $b['id'];
+        });
+
+        $gMes = [];
+        foreach ($incluidos as $x) {
+            $gMes[substr($x['abierto'], 0, 7)][] = $x;
+        }
+        $porMes = [];
+        if ($gMes !== []) {
+            $claves = array_keys($gMes);
+            sort($claves);
+            $cursor = (string) $claves[0];
+            $fin = (string) $claves[count($claves) - 1];
+            while (true) {
+                $porMes[] = ['mes' => $cursor] + $stats($gMes[$cursor] ?? []);
+                if ($cursor === $fin) {
+                    break;
+                }
+                $cursor = date('Y-m', (int) strtotime($cursor . '-01 +1 month'));
+            }
+        }
+
+        return [
+            'desde' => $desde, 'hasta' => $hasta, 'total' => $total, 'cerrados' => $cerrados, 'abiertos' => $abiertos,
+            'media' => $n > 0 ? (int) round($suma / $n) : null, 'mediana' => $mediana, 'maximo' => $maximo, 'suma' => $suma,
+            'por_causa' => $porCausa, 'por_equipo' => $porEquipo, 'por_mes' => $porMes,
+            'abiertos_lista' => $abiertosLista, 'excluidos' => $excluidos,
+        ];
+    };
+
+    foreach ([[null, null], ['2026-01-01', '2026-06-30'], ['2026-06-15', '2026-12-31'], ['2026-02-28', '2026-03-01']] as [$desde, $hasta]) {
+        $real = Reportes::calcular($idx, $desde, $hasta, $ahora);
+        $esperado = $ref($idx, $desde, $hasta, $ahora);
+        igual($esperado['total'], $real['total'], "total {$desde}..{$hasta}");
+        igual($esperado, $real, "cálculo completo {$desde}..{$hasta}");
+    }
+    $todo = Reportes::calcular($idx, null, null, $ahora);
+    afirmar($todo['excluidos'] !== [], 'la muestra incluye excluidos');
+    afirmar($todo['por_equipo'] !== [], 'hay equipos en la muestra');
+    afirmar(count($todo['por_equipo']) <= count($pool), 'no inventa equipos: ' . count($todo['por_equipo']));
+    // un incidente con N equipos suma su duración completa a cada uno (sin equipos, a ninguno)
+    $conEquipos = 0;
+    foreach ($todo['por_equipo'] as $fila) {
+        $conEquipos += $fila['incidentes'];
+    }
+    afirmar($conEquipos >= count(array_unique(array_column($todo['por_equipo'], 'id'))), 'equipos agrupados por id');
+
+    // CSV: una fila por incidente en rango (incluidos los excluidos) más la cabecera
+    $lineas = explode("\r\n", rtrim(Reportes::csv($idx), "\r\n"));
+    igual(501, count($lineas));
+    $filtrado = explode("\r\n", rtrim(Reportes::csv($idx, '2026-06-15', '2026-12-31'), "\r\n"));
+    $enRango = 0;
+    foreach ($idx as $it) {
+        $dia = substr((string) $it['abierto'], 0, 10);
+        if (Reportes::fecha($dia) !== null && $dia >= '2026-06-15' && $dia <= '2026-12-31') {
+            $enRango++;
+        }
+    }
+    igual($enRango + 1, count($filtrado));
+});
+
+caso('reportes: fecha valida y rechaza imposibles', static function (): void {
+    igual('2026-12-19', Reportes::fecha('2026-12-19'));
+    igual('2024-02-29', Reportes::fecha('2024-02-29'), 'año bisiesto');
+    igual(null, Reportes::fecha('2026-02-30'), 'febrero 30 no existe');
+    igual(null, Reportes::fecha('2026-02-29'), '2026 no es bisiesto');
+    igual(null, Reportes::fecha('2026-13-01'));
+    igual(null, Reportes::fecha('2026-00-10'));
+    igual(null, Reportes::fecha('2026-12-00'));
+    igual(null, Reportes::fecha('2026-1-1'), 'formato estricto');
+    igual(null, Reportes::fecha('2026-12-19 08:00:00'));
+    igual(null, Reportes::fecha(''));
+    igual(null, Reportes::fecha(null));
+});
+
+caso('reportes: humano', static function (): void {
+    igual('—', Reportes::humano(null));
+    igual('—', Reportes::humano(-1));
+    igual('0 min', Reportes::humano(0));
+    igual('1 min', Reportes::humano(30));
+    igual('58 min', Reportes::humano(58 * 60));
+    igual('1 h', Reportes::humano(3599), 'redondea al minuto y normaliza a 60');
+    igual('1 h', Reportes::humano(3600));
+    igual('2 h 14 min', Reportes::humano(2 * 3600 + 14 * 60));
+    igual('2 h', Reportes::humano(3600 + 3599), 'redondeo normaliza a hora');
+    igual('1 d', Reportes::humano(86400));
+    igual('3 d 4 h', Reportes::humano(3 * 86400 + 4 * 3600));
+    igual('2 d', Reportes::humano(86399 + 86400), 'redondeo normaliza a día');
 });
 
 // ---------------------------------------------------------------- ejecución

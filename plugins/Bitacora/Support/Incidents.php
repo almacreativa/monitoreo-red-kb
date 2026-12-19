@@ -8,7 +8,6 @@ namespace App\Plugins\Bitacora\Support;
 use App\Models\Device;
 use App\Models\User;
 use Carbon\Carbon;
-use Carbon\CarbonInterval;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 
@@ -21,6 +20,8 @@ class Incidents
     public const ACTIONS = Modelo::ACCIONES;
     public const CAUSES = Modelo::CAUSAS;
     public const CODE_RE = Modelo::CODE_RE;
+    public const ALERTAS_A_LA_VISTA = 10;     // las últimas; las anteriores van plegadas en la ficha
+    public const MAX_ALERTAS_VISTA = 2000;    // tope de lo que se muestra: se guardan todas
 
     public static function almacen(): Almacen
     {
@@ -68,7 +69,7 @@ class Incidents
             if ($incidente === null) {
                 continue;
             }
-            $incidentes[] = self::formatear($incidente, $existentes, true);
+            $incidentes[] = self::formatear($incidente, $existentes, false);
         }
 
         return [
@@ -149,7 +150,8 @@ class Incidents
             $ingesta = new Ingesta($almacen);
             $nuevas = 0;
             $unidas = 0;
-            $rechazadas = [];
+            $rechazadas = [];   // solo las nuevas: la ventana de ingesta vuelve a ver las anteriores
+            $yaRechazadas = array_column($estado['rechazados'], 'event_id');
             $asignaciones = [];
             $codigos = [];
             $nombres = [];
@@ -184,7 +186,9 @@ class Incidents
                 $nuevas += (int) ($r['nuevas'] ?? 0);
                 $unidas += (int) ($r['unidas'] ?? 0);
                 foreach (($r['rechazadas'] ?? []) as $rechazo) {
-                    $rechazadas[] = $rechazo;
+                    if (! in_array($rechazo['event_id'], $yaRechazadas)) {
+                        $rechazadas[] = $rechazo;
+                    }
                 }
                 foreach (($r['asignaciones'] ?? []) as $eventId => $codigo) {
                     $asignaciones[$eventId] = $codigo;
@@ -290,7 +294,7 @@ class Incidents
         return (bool) $user->can('plugin.admin');
     }
 
-    private static function formatear(array $incidente, array $existentes, bool $conDetalle): array
+    private static function formatear(array $incidente, array $existentes, bool $completo): array
     {
         $d = Modelo::derivar($incidente);
         $equipos = [];
@@ -311,29 +315,27 @@ class Incidents
             'duration' => self::duracion($d),
             'devices' => $equipos,
             'timeline' => [],
-            'alerts' => [],
         ];
-        if ($conDetalle) {
-            $timeline = [];
-            foreach (($d['entradas'] ?? []) as $entrada) {
-                $accion = (string) ($entrada['accion'] ?? 'nota');
-                $tag = self::ACTIONS[$accion] ?? strtoupper($accion);
-                if ($accion === 'cierre') {
-                    $tag .= ' · causa: ' . (($entrada['causa'] ?? '') ?: 'Sin clasificar');
-                }
-                $timeline[] = [
-                    'datetime' => (string) ($entrada['fecha'] ?? ''),
-                    'message' => "[{$tag}] " . (string) ($entrada['texto'] ?? ''),
-                    'username' => (string) ($entrada['usuario'] ?? ''),
-                    'devices' => array_map(
-                        fn ($eq) => (string) ($eq['nombre'] !== '' ? $eq['nombre'] : '#' . $eq['id']),
-                        self::equiposDerivados($entrada['equipos'] ?? []),
-                    ),
-                ];
+        $timeline = [];
+        foreach (($d['entradas'] ?? []) as $entrada) {
+            $accion = (string) ($entrada['accion'] ?? 'nota');
+            $tag = self::ACTIONS[$accion] ?? strtoupper($accion);
+            if ($accion === 'cierre') {
+                $tag .= ' · causa: ' . (($entrada['causa'] ?? '') ?: 'Sin clasificar');
             }
-            $item['timeline'] = $timeline;
-            $item['alerts'] = self::alertas($incidente);
+            $timeline[] = [
+                'datetime' => (string) ($entrada['fecha'] ?? ''),
+                'message' => "[{$tag}] " . (string) ($entrada['texto'] ?? ''),
+                'username' => (string) ($entrada['usuario'] ?? ''),
+                'devices' => array_map(
+                    fn ($eq) => (string) ($eq['nombre'] !== '' ? $eq['nombre'] : '#' . $eq['id']),
+                    self::equiposDerivados($entrada['equipos'] ?? []),
+                ),
+            ];
         }
+        $item['timeline'] = $timeline;
+        $alertas = self::alertas($incidente);
+        $item += self::repartirAlertas($alertas, $completo);
 
         return $item;
     }
@@ -388,17 +390,40 @@ class Incidents
         return $lista;
     }
 
+    /** Totales por regla y equipo, las últimas a la vista y, en la ficha, las anteriores para el plegable. */
+    public static function repartirAlertas(array $alertas, bool $completo): array
+    {
+        $total = count($alertas);
+        $grupos = [];
+        foreach ($total > self::ALERTAS_A_LA_VISTA ? $alertas : [] as $a) {
+            if ($a['state'] === 'disparada') {
+                $k = $a['rule'] . "\0" . $a['device'];
+                $grupos[$k] ??= ['rule' => $a['rule'], 'device' => $a['device'], 'n' => 0];
+                $grupos[$k]['n']++;
+            }
+        }
+        usort($grupos, fn ($x, $y) => [$y['n'], $x['rule'], $x['device']] <=> [$x['n'], $y['rule'], $y['device']]);
+        $muestra = array_slice($alertas, -self::MAX_ALERTAS_VISTA);
+
+        return [
+            'alerts' => array_slice($alertas, -self::ALERTAS_A_LA_VISTA),
+            'alertsMore' => $completo ? array_slice($muestra, 0, max(0, count($muestra) - self::ALERTAS_A_LA_VISTA)) : [],
+            'alertsTotal' => $total,
+            'alertsSummary' => $grupos,
+        ];
+    }
+
     private static function duracion(array $d): string
     {
         if (($d['estado'] ?? '') === 'cerrado' && ($d['segundos'] ?? null) !== null) {
-            return CarbonInterval::seconds((int) $d['segundos'])->cascade()->forHumans();
+            return Reportes::humano((int) $d['segundos']);
         }
         $abierto = $d['abierto'] ?? null;
         if (! $abierto) {
             return '';
         }
 
-        return Carbon::parse($abierto)->diffForHumans(Carbon::now(), true);
+        return Reportes::humano(max(0, time() - Carbon::parse($abierto)->getTimestamp()));
     }
 
     private static function alertasEnVivo(array $incidente, ?array $d = null): array
@@ -418,7 +443,6 @@ class Incidents
             ->whereBetween('alert_log.time_logged', [$desde, $hasta])
             ->orderBy('alert_log.time_logged')
             ->orderBy('alert_log.id')
-            ->limit(500)
             ->get(['alert_log.id', 'alert_log.time_logged', 'alert_log.device_id', 'alert_log.state', 'alert_rules.name']);
         $nombres = self::nombresEquipos($filas->pluck('device_id')->all());
         $lista = [];

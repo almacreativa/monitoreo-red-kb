@@ -27,8 +27,6 @@ class Modelo
 
     public const MAX_TEXTO = 500;          // lo que acepta el formulario
 
-    public const MAX_INGESTA = 10000;      // lo que ya está en el eventlog se conserva entero: después se purga
-
     public static function mensaje(string $accion, ?string $causa, string $texto, ?string $clave = null): string
     {
         $etiqueta = self::ACCIONES[$accion] ?? strtoupper($accion);

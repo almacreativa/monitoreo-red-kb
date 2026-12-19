@@ -145,9 +145,6 @@ class Ingesta
 
             return;
         }
-        if (mb_strlen($texto, 'UTF-8') > Modelo::MAX_INGESTA) {
-            $texto = mb_substr($texto, 0, Modelo::MAX_INGESTA, 'UTF-8');
-        }
         $accion = $interp['accion'];
         $causa = $interp['causa'];
 
@@ -178,6 +175,10 @@ class Ingesta
         }
         $ref = $refRaw === null ? '' : strtoupper(trim((string) $refRaw));
         $clave = $interp['clave'];
+        if ($clave !== null && $this->claveConOtroTexto($ref, $clave, $accion, $interp['causa'], $texto)) {
+            // reutilizaron la clave para otra cosa: es una entrada distinta, no un reintento (derivada: reprocesar da lo mismo)
+            $clave = substr(sha1($clave . "\0" . $interp['causa'] . "\0" . $texto), 0, 16);
+        }
         $claveInterna = $clave ?? sha1($fecha . $msgRaw . $usuarioGuardar);
         $borrados = $this->a->estado()['borrados'];
         $asignado = false;
@@ -262,6 +263,18 @@ class Ingesta
         if ($asignado || $clave !== null) {
             $this->a->registrarClave($claveInterna, $codigo);
         }
+    }
+
+    private function claveConOtroTexto(string $ref, string $clave, string $accion, ?string $causa, string $texto): bool
+    {
+        $codigo = preg_match(Modelo::CODE_RE, $ref) ? $ref : $this->a->codigoDeClave($clave);
+        foreach ($codigo === null ? [] : ($this->a->leer($codigo)['entradas'] ?? []) as $e) {
+            if ($e['clave'] === $clave && $e['accion'] === $accion) {
+                return $e['texto'] !== $texto || $e['causa'] !== $causa;
+            }
+        }
+
+        return false;
     }
 
     /** @return array<int,true> event_id ya guardados en ese incidente */
