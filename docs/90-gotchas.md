@@ -39,4 +39,4 @@
 | 35 | El historial de incidentes o alertas "desaparece" al mes | `eventlog` y `alert_log` se purgan (30 días de fábrica) | Guardar lo permanente fuera de esas tablas (ver [`plugins/Bitacora`](../plugins/Bitacora)) |
 | 36 | `validate.php` propone borrar una tabla propia | Toda tabla fuera del esquema es *extra table* y el arreglo es `DROP TABLE` | No crear tablas en la base de LibreNMS |
 | 37 | Un plugin local deja toda la interfaz en 500 | Un `.php` en la raíz del plugin que no es un hook, o un error de sintaxis | `php -l` antes de copiar; lo que no es hook, en subcarpetas |
-| 38 | `validate.php`: "Scheduler is not running" recién recreado el contenedor | Todavía no corrió el primer ciclo del cron | Esperar unos minutos y repetir |
+| 38 | `validate.php`: "Scheduler is not running" recién recreado el contenedor | La marca la renueva el cron de cada minuto y todavía no corrió | Esperar 90 s y repetir |
