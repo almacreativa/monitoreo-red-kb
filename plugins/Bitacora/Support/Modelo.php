@@ -237,4 +237,17 @@ class Modelo
             'n_entradas' => count($entradas),
         ];
     }
+
+    /** La apertura (o reapertura) más reciente del incidente. */
+    public static function ultimaApertura(array $incidente): ?array
+    {
+        $ultima = null;
+        foreach ($incidente['entradas'] ?? [] as $e) {
+            if ($e['accion'] === 'apertura' && ($ultima === null || $e['fecha'] >= $ultima['fecha'])) {
+                $ultima = $e;
+            }
+        }
+
+        return $ultima;
+    }
 }

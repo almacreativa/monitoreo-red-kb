@@ -1,4 +1,4 @@
-# Plugin local "Bitácora" para LibreNMS — 0.3.0
+# Plugin local "Bitácora" para LibreNMS — 0.4.0
 
 Bitácora de incidencias **dentro de LibreNMS**, sin tablas propias ni plataforma externa.
 
@@ -44,12 +44,23 @@ bitacora listar; bitacora ver INC-2026-012
 ```
 - El código lo asigna el servidor al incorporar la entrada: `abrir` espera hasta 3 minutos. Si se corta la red a mitad de un envío, se reintenta con `--clave` sin duplicar.
 - El usuario del token necesita poder registrar. Si no puede, LibreNMS acepta el envío pero la Bitácora lo rechaza: queda a la vista en la página y `ver` no lo muestra.
-- `listar` y `ver` leen el eventlog: solo alcanzan lo que LibreNMS todavía no purgó. El historial completo está en la página.
+- `listar` y `ver` leen el eventlog: alcanzan lo que LibreNMS todavía no purgó (30 días de fábrica). Los incidentes **abiertos** aparecen siempre: si la purga se lleva
+  la apertura, la sincronización la vuelve a escribir con su fecha original (las notas viejas, no). El historial completo está en la página.
+
+**Tokens.** Cada máquina usa el suyo: así se revoca uno sin cortar al resto. Las entradas quedan a nombre del usuario dueño del token.
+- Crear: con la sesión de ese usuario, menú del engranaje → *API* → *API Tokens* (requiere el permiso `api.access`); o en el servidor, `lnms api:token-create USUARIO --name=bitacora-taller`.
+  Se muestra una sola vez.
+- Revocar: borrarlo en esa pantalla, o `lnms api:token-list USUARIO` y `lnms api:token-revoke USUARIO ID`. El cliente pasa a responder `HTTP 401`.
+- El token abre toda la API con los permisos de ese usuario, no solo la Bitácora: guardarlo únicamente en el archivo 600, nunca en scripts ni en el historial de la consola.
 
 **Sin el cliente:** `POST /api/v0/devices/{equipo}/eventlog` con `{"type":"incidencia","reference":"NUEVO","text":"[APERTURA #clave-unica] texto"}`. Con la misma clave en varios
 equipos es un solo incidente; después, `reference` pasa a tener el código. Notas y cierres: `[NOTA] …`, `[CIERRE · causa: fibra] …` con `reference` = código.
 
 **Sincronización periódica:** la página incorpora lo nuevo al abrirse. Para no depender de eso, correr `cli/sincronizar.php` cada 1–5 minutos (cron, systemd, Dagu…).
+
+## Reportes
+Botón **Reportes** de la página: duración media (MTTR), mediana y máxima, por causa, por mes y por equipo, con filtro de fechas y descarga en CSV. Definiciones exactas en
+[docs/REPORTES.md](docs/REPORTES.md).
 
 ## Consola
 ```bash
@@ -71,6 +82,7 @@ Pruebas sin LibreNMS ni base: `php pruebas/correr.php [filtro]` y `python3 -m un
 - LibreNMS pone `<base href="/">`: usar siempre `url()`.
 
 ## Versiones
+- **0.4.0 (2026-12):** pantalla de reportes con filtro de fechas y descarga en CSV; los incidentes abiertos siguen visibles para el cliente aunque el eventlog se purgue.
 - **0.3.0 (2026-12):** cliente remoto `bitacora`, aperturas por API con código asignado por el servidor, sincronización periódica. Reutilizar una clave con otro texto ya no pierde
   la entrada; el texto largo que llega por el eventlog se conserva entero; las alertas se muestran resumidas (totales y últimas 10) y completas en la ficha; duración en español.
 - **0.2.0 (2026-12):** almacén propio y permanente; códigos que nunca se repiten; registro a nombre de quien lo envía, sin pisarse ni duplicarse; una fecha futura da

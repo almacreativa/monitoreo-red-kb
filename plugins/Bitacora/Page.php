@@ -8,6 +8,7 @@ namespace App\Plugins\Bitacora;
 use App\Models\Device;
 use App\Models\DeviceGroup;
 use App\Plugins\Bitacora\Support\Incidents;
+use App\Plugins\Bitacora\Support\Reportes;
 use App\Plugins\Hooks\PageHook;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
@@ -22,6 +23,9 @@ class Page extends PageHook
 
     public function data(): array
     {
+        if (request('vista') === 'reportes') {
+            return self::reportes();
+        }
         $user = auth()->user();
         $canWrite = (bool) ($user?->can('plugin.admin'));
 
@@ -183,6 +187,39 @@ class Page extends PageHook
                 $data['deviceIndex'] = self::deviceIndex();
             } catch (\Throwable) {
                 $data['deviceIndex'] = [];
+            }
+        }
+
+        return $data;
+    }
+
+    /** Pantalla de reportes (?vista=reportes&desde=&hasta=). */
+    private static function reportes(): array
+    {
+        [$desde, $hasta, $error] = Reportes::rango(request('desde'), request('hasta'));
+        $mes = now()->startOfMonth();
+        $data = [
+            'content_view' => 'Bitacora::resources.views.reportes',
+            'title' => 'Reportes de la Bitácora',
+            'desde' => $desde, 'hasta' => $hasta, 'error' => $error, 'aviso' => null, 'r' => null,
+            'atajos' => [
+                'Este mes' => ['desde' => $mes->format('Y-m-d')],
+                'Mes pasado' => ['desde' => $mes->copy()->subMonth()->format('Y-m-d'), 'hasta' => $mes->copy()->subDay()->format('Y-m-d')],
+                'Este año' => ['desde' => $mes->format('Y-01-01')],
+                'Todo' => [],
+            ],
+        ];
+        if ($error === null) {
+            try {
+                Incidents::sincronizar(false);
+            } catch (\Throwable) {
+                $data['aviso'] = 'No se pudo sincronizar con el eventlog; el reporte usa lo ya guardado.';
+            }
+            try {
+                $data['r'] = Reportes::calcular(Incidents::almacen()->indice(), $desde, $hasta);
+            } catch (\Throwable $e) {
+                $data['aviso'] = 'No se pudo leer el almacén de la Bitácora.';
+                Log::warning('Bitácora: reporte falló: ' . $e->getMessage());
             }
         }
 

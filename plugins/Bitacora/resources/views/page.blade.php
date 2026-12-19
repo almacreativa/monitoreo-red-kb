@@ -47,6 +47,7 @@
                         </a>
                     @endforeach
                 </div>
+                <a class="btn btn-default" style="margin:0 0 12px 8px" href="{{ url('plugin/Bitacora') }}?vista=reportes"><i class="fa fa-bar-chart"></i> Reportes</a>
                 <p class="text-muted small">Página {{ $pagina }} de {{ $paginas }} · {{ $total }} incidente(s)</p>
             @endif
 
@@ -264,7 +265,7 @@
                 <div class="panel-body text-muted small">
                     Los registros se guardan en el almacén propio de la Bitácora y se copian al <a href="{{ url('eventlog') }}">eventlog</a> de los equipos elegidos
                     (tipo <code>incidencia</code>, referencia = código). Un mismo código en varios equipos agrupa sus alertas
-                    en un solo incidente; sus alertas se asocian solas por equipo y período. Bitácora 0.3.0.
+                    en un solo incidente; sus alertas se asocian solas por equipo y período. Bitácora 0.4.0.
                 </div>
             </div>
         </div>

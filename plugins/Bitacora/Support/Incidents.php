@@ -10,6 +10,7 @@ use App\Models\User;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use LibreNMS\Enum\Severity;
 
 /**
  * Fachada de la Bitácora para los hooks, la ruta y las vistas de LibreNMS.
@@ -208,6 +209,11 @@ class Incidents
             }
             $almacen->guardarCursor($maxId);
             $congeladas = self::congelarAlertas($almacen);
+            try {
+                self::reponerAbiertos($almacen);
+            } catch (\Throwable $e) {
+                Log::warning('Bitácora: no se pudieron reponer aperturas en el eventlog: ' . $e->getMessage());
+            }
 
             return [
                 'nuevas' => $nuevas,
@@ -505,6 +511,40 @@ class Incidents
         $nombres = self::nombresEquipos(array_values($ids));
         foreach ($ids as $id) {
             $cache[$id] = $nombres[$id] ?? "#{$id}";
+        }
+    }
+
+    /**
+     * Un incidente abierto sigue visible por la API aunque el eventlog haya purgado su apertura:
+     * se vuelve a escribir la misma fila, con su fecha y su usuario originales.
+     */
+    private static function reponerAbiertos(Almacen $almacen): void
+    {
+        foreach ($almacen->indice() as $codigo => $item) {
+            if (($item['estado'] ?? '') !== 'abierto') {
+                continue;
+            }
+            $apertura = Modelo::ultimaApertura($almacen->leer((string) $codigo) ?? []);
+            if ($apertura === null) {
+                continue;
+            }
+            $eventos = array_slice($apertura['eventos'], -50);
+            if ($eventos !== [] && DB::table('eventlog')->whereIn('event_id', $eventos)->where('reference', $codigo)->exists()) {
+                continue;
+            }
+            $equipos = array_keys(self::equiposExistentes(array_column($apertura['equipos'], 'id')));
+            $ids = DB::transaction(fn (): array => array_map(fn (int $id): int => (int) DB::table('eventlog')->insertGetId([
+                'device_id' => $id,
+                'datetime' => $apertura['fecha'],
+                'message' => Modelo::mensaje('apertura', null, $apertura['texto']),
+                'type' => self::TYPE,
+                'reference' => $codigo,
+                'severity' => Severity::Warning->value,
+                'username' => (string) $apertura['usuario'],
+            ], 'event_id'), $equipos));
+            if ($ids !== []) {
+                $almacen->adjuntarEventos((string) $codigo, $apertura['id'], $ids);
+            }
         }
     }
 

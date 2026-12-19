@@ -21,6 +21,27 @@ class Reportes
     }
 
     /**
+     * Lee el período pedido; una fecha inválida es un error, nunca "sin filtro".
+     *
+     * @return array{0:?string,1:?string,2:?string} desde, hasta, error
+     */
+    public static function rango(mixed $desde, mixed $hasta): array
+    {
+        $fechas = [];
+        foreach (['desde' => $desde, 'hasta' => $hasta] as $nombre => $valor) {
+            $fechas[$nombre] = is_string($valor) ? self::fecha(trim($valor)) : null;
+            if ($fechas[$nombre] === null && $valor !== null && $valor !== '') {
+                return [null, null, "La fecha «{$nombre}» no es válida."];
+            }
+        }
+        if ($fechas['desde'] !== null && $fechas['hasta'] !== null && $fechas['desde'] > $fechas['hasta']) {
+            return [null, null, 'La fecha «desde» es posterior a «hasta».'];
+        }
+
+        return [$fechas['desde'], $fechas['hasta'], null];
+    }
+
+    /**
      * Calcula los totales del período (por apertura, inclusive en días).
      * Un incidente pertenece a la fecha de su apertura; los excluidos por
      * duración imposible no entran en las estadísticas de duración.

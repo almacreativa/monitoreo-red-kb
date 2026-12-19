@@ -1319,9 +1319,14 @@ def cmd_estado(preparado, cliente, salida):
     return ESPERA_AGOTADA
 
 
-def cmd_listar(args, cliente, salida):
+AVISO_ALCANCE = ("Alcance: incidentes abiertos y lo que el eventlog de LibreNMS todavía no purgó "
+                 "(30 días si no se cambió). El historial completo está en la página Bitácora.")
+
+
+def cmd_listar(args, cliente, salida, error=None):
     filas = obtener_todos_los_logs(cliente)
     incidentes = incidentes_desde_filas(filas)
+    escribir(AVISO_ALCANCE, sys.stderr if error is None else error)
     lista = list(incidentes.values())
     if not args.todos:
         lista = [i for i in lista if i["estado"] == "abierto"]
@@ -1382,7 +1387,7 @@ def main(argv=None, entorno=None, entrada=None, salida=None, error=None,
         token = config.token
         _TOKEN_PARA_REDACTAR = token
         cliente = ClienteHTTP(config)
-        return ejecutar(args, preparado, cliente, salida, reloj, dormir)
+        return ejecutar(args, preparado, cliente, salida, reloj, dormir, error)
     except ErrorBitacora as e:
         escribir_error(e.mensaje, token, error)
         return e.codigo
@@ -1396,9 +1401,9 @@ def main(argv=None, entorno=None, entrada=None, salida=None, error=None,
         return ERROR
 
 
-def ejecutar(args, preparado, cliente, salida, reloj, dormir):
+def ejecutar(args, preparado, cliente, salida, reloj, dormir, error=None):
     if args.comando == "listar":
-        return cmd_listar(args, cliente, salida)
+        return cmd_listar(args, cliente, salida, error)
     if args.comando == "ver":
         return cmd_ver(preparado, cliente, salida)
     if args.comando == "abrir":

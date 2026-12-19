@@ -799,6 +799,22 @@ caso('alertas: resumen, últimas a la vista y tope sin ocultar el total', static
     igual(range(501, 2500), array_column(array_merge($r['alertsMore'], $r['alerts']), 'id'), 'las más recientes, en orden y sin repetir');
 });
 
+caso('reportes: período pedido, con errores explícitos', static function (): void {
+    igual([null, null, null], Reportes::rango(null, ''));
+    igual(['2026-01-01', '2026-01-01', null], Reportes::rango(' 2026-01-01 ', '2026-01-01'));
+    foreach ([['2026-02-30', null], [null, 'x'], [['a'], null], ['2026-02-02', '2026-02-01']] as [$d, $h]) {
+        $r = Reportes::rango($d, $h);
+        afirmar($r[0] === null && $r[1] === null && is_string($r[2]), json_encode([$d, $h]));
+    }
+});
+
+caso('modelo: última apertura, también tras reabrir', static function (): void {
+    $e = static fn (string $f, string $a): array => ['fecha' => $f, 'accion' => $a];
+    igual(null, Modelo::ultimaApertura([]));
+    igual('2026-02-01 00:00:00', Modelo::ultimaApertura(['entradas' => [$e('2026-01-01 00:00:00', 'apertura'), $e('2026-01-02 00:00:00', 'cierre'),
+        $e('2026-02-01 00:00:00', 'apertura'), $e('2026-03-01 00:00:00', 'nota')]])['fecha']);
+});
+
 caso('ingesta: laxo, rescate y union con eventlog vivo', static function (string $dir): void {
     $a = new Almacen($dir);
     $ing = new Ingesta($a);
