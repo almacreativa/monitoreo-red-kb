@@ -405,6 +405,17 @@ def elemento_coincide_indice(
     return True
 
 
+def clave_orden(elemento: dict) -> tuple[int, str, str]:
+    abierto = elemento.get("abierto")
+    codigo = elemento.get("codigo")
+    tiene_abierto = isinstance(abierto, str)
+    return (
+        1 if tiene_abierto else 0,
+        abierto if tiene_abierto else "",
+        codigo if isinstance(codigo, str) else "",
+    )
+
+
 def coincide_texto(elemento: dict, datos: dict, q: str) -> bool:
     aguja = q.casefold()
     for campo in ("codigo", "titulo"):
@@ -446,7 +457,7 @@ class Servicio:
             reloj=self.reloj,
             cache=CacheAutorizacion(max_cache_autorizacion, self.reloj),
         )
-        self._cache_incidentes: OrderedDict[str, tuple[int, int, object]] = OrderedDict()
+        self._cache_incidentes: OrderedDict[str, tuple[int, int, int, int, object]] = OrderedDict()
         self._cache_incidentes_max = max_cache_incidentes
         self._lock_incidentes = threading.Lock()
 
@@ -480,12 +491,17 @@ class Servicio:
         except OSError:
             self._quitar_cache_incidente(clave)
             return ("ilegible", None)
-        firma = (estado_archivo.st_mtime_ns, estado_archivo.st_size)
+        firma = (
+            estado_archivo.st_ino,
+            estado_archivo.st_mtime_ns,
+            estado_archivo.st_ctime_ns,
+            estado_archivo.st_size,
+        )
         with self._lock_incidentes:
             entrada = self._cache_incidentes.get(clave)
-            if entrada is not None and (entrada[0], entrada[1]) == firma:
+            if entrada is not None and entrada[:4] == firma:
                 self._cache_incidentes.move_to_end(clave)
-                return ("ok", entrada[2])
+                return ("ok", entrada[4])
         try:
             bruto = ruta.read_bytes()
         except FileNotFoundError:
@@ -504,7 +520,7 @@ class Servicio:
                 self._cache_incidentes.pop(clave, None)
                 while len(self._cache_incidentes) >= self._cache_incidentes_max:
                     self._cache_incidentes.popitem(last=False)
-                self._cache_incidentes[clave] = (firma[0], firma[1], datos)
+                self._cache_incidentes[clave] = (*firma, datos)
         return ("ok", datos)
 
     def listar(self, filtros: Filtros, equipo_forzado: int | None = None) -> dict:
@@ -526,6 +542,7 @@ class Servicio:
             if filtros.q is not None and not coincide_texto(elemento, datos, filtros.q):
                 continue
             seleccionados.append(elemento)
+        seleccionados.sort(key=clave_orden, reverse=True)
         total = len(seleccionados)
         inicio = (filtros.pagina - 1) * filtros.por_pagina
         if inicio >= total:

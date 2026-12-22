@@ -54,6 +54,9 @@ Filtros de `/incidentes` (y de `/equipos/{id}/incidentes`, salvo `equipo`):
 - `pagina` (por defecto 1) y `por_pagina` (por defecto 50, entre 1 y 200).
 - Un parámetro desconocido o repetido, o con valor inválido, responde `400`. La página fuera
   de rango devuelve una lista vacía con el `total` filtrado.
+- Orden: `abierto` descendente (texto `AAAA-MM-DD hh:mm:ss`) y, a igualdad, `codigo`
+  descendente; los elementos sin `abierto` de tipo texto van al final (entre ellos, `codigo`
+  descendente).
 
 ## Autorización y caché
 

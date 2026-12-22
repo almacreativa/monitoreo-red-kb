@@ -1,3 +1,5 @@
+import json
+import os
 import sys
 import tempfile
 import unittest
@@ -196,6 +198,58 @@ class PruebasAlmacen(unittest.TestCase):
                 peticion(base, ruta, token=token)
         despues = instantanea_almacen(raiz)
         self.assertEqual(antes, despues)
+
+    def test_chmod_000_invalida_cache_de_ficha(self):
+        if os.geteuid() == 0:
+            self.skipTest("root puede leer un archivo con chmod 000")
+        raiz = crear_almacen_basico(self._temporal())
+        ruta = raiz / "incidentes" / "INC-2026-001.json"
+        modo_original = ruta.stat().st_mode & 0o777
+        self.addCleanup(os.chmod, ruta, modo_original)
+        with librenms_falso() as falso:
+            base = self._iniciar(raiz, falso)
+            ficha = peticion(base, "/incidentes/INC-2026-001")
+            self.assertEqual(ficha.estado, 200)
+            os.chmod(ruta, 0)
+            ficha = peticion(base, "/incidentes/INC-2026-001")
+            self.assertEqual(ficha.estado, 500)
+            listado = peticion(base, "/incidentes")
+            self.assertEqual(listado.estado, 200)
+            datos = listado.json()
+            self.assertEqual(datos["total"], 0)
+            self.assertEqual(
+                datos["avisos"],
+                ["INC-2026-001: no se pudo leer el archivo; se omite"],
+            )
+            os.chmod(ruta, modo_original)
+            ficha = peticion(base, "/incidentes/INC-2026-001")
+            self.assertEqual(ficha.estado, 200)
+
+    def test_reemplazo_atomico_mismo_tamano_y_mtime_invalida_cache(self):
+        raiz = crear_almacen_basico(self._temporal())
+        ruta = raiz / "incidentes" / "INC-2026-001.json"
+        texto_nuevo = "Contenido reemplazado!!!!"
+        nuevo = incidente_basico("INC-2026-001", texto=texto_nuevo)
+        nuevo_temporal = ruta.with_name("INC-2026-001.json.tmp")
+        nuevo_temporal.write_text(
+            json.dumps(nuevo, ensure_ascii=False), encoding="utf-8"
+        )
+        original = ruta.stat()
+        self.assertEqual(nuevo_temporal.stat().st_size, original.st_size)
+        os.utime(
+            nuevo_temporal,
+            ns=(original.st_atime_ns, original.st_mtime_ns),
+        )
+        with librenms_falso() as falso:
+            base = self._iniciar(raiz, falso)
+            ficha = peticion(base, "/incidentes/INC-2026-001")
+            self.assertEqual(ficha.estado, 200)
+            os.replace(nuevo_temporal, ruta)
+            self.assertNotEqual(ruta.stat().st_ino, original.st_ino)
+            ficha = peticion(base, "/incidentes/INC-2026-001")
+            self.assertEqual(ficha.estado, 200)
+            entradas = ficha.json()["incidente"]["entradas"]
+            self.assertEqual(entradas[0]["texto"], texto_nuevo)
 
 
 if __name__ == "__main__":
