@@ -84,8 +84,9 @@ primero las vencidas y después las más antiguas.
   agrega el aviso `"INC-…: no se pudo leer el archivo; se omite"`. El `total` no lo cuenta.
 - En una ficha, un archivo faltante da `404`; uno ilegible, con JSON inválido o con `codigo`
   distinto del pedido da `500`.
-- Los archivos de incidente leídos en el listado se cachean en memoria por ruta con la firma
-  `(st_mtime_ns, st_size)` y un tamaño acotado.
+- Los archivos de incidente leídos se cachean en memoria por ruta, con la firma
+  `(st_ino, st_mtime_ns, st_ctime_ns, st_size)` y un tamaño acotado: un reemplazo por `rename` (otro inodo) o
+  un cambio de permisos (otro ctime) invalidan la caché aunque el mtime y el tamaño se repitan.
 
 ## Auditoría
 
