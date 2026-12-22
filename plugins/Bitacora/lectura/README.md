@@ -109,6 +109,35 @@ o `poller.delete` **también puede leer la bitácora** a través de esta API. Co
 policy de pollers en cada actualización de LibreNMS; además, por la caché, revocar un token o
 quitar un rol puede tardar hasta 60 s en reflejarse.
 
+## Límites conocidos
+
+- **Sin tope de conexiones ni de intentos.** Cada token bien formado y distinto genera una consulta a LibreNMS; la caché solo
+  ayuda con tokens repetidos. Lo acota publicar el puerto solo en una red interna. Si alguna vez se expone más, poner delante
+  un proxy con límite de tasa.
+- **`/salud` responde sin token, a propósito.** Solo dice `{"ok": true|false}`, sin datos, para el healthcheck del contenedor.
+- Cada conexión se corta tras 10 s sin actividad, para que las conexiones lentas no retengan hilos.
+
+## Contenedor (ejemplo de Docker Compose)
+
+```yaml
+  bitacora-lectura:
+    image: python:3.13.18-alpine3.25      # tag fijo
+    command: ["python3", "-B", "/app/servicio.py"]
+    user: "1000:1000"                      # el dueño del almacén
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment: {BITACORA_DIR: /data/bitacora, LIBRENMS_URL: "http://librenms:8000"}
+    volumes:
+      - ./plugins/Bitacora/lectura:/app:ro
+      - ./datos-librenms/bitacora:/data/bitacora:ro   # solo la carpeta del almacén, nunca todo /data
+    ports: ["192.0.2.10:8022:8022"]                   # IP interna; nunca 0.0.0.0
+    mem_limit: 64m
+    pids_limit: 64
+```
+Montar solo `bitacora/` y no todo el `/data` de LibreNMS: ahí también están su configuración y sus claves.
+El servicio no recibe ninguna variable secreta ni key propia.
+
 ## Pruebas
 
 Desde este directorio:
@@ -122,7 +151,7 @@ lectura:
 
 ```sh
 docker run --rm --network none -u 1000:1000 -v "$PWD:/l:ro" -w /l \
-  python:3.13-alpine python3 -B -m unittest discover -s pruebas
+  python:3.13.18-alpine3.25 python3 -B -m unittest discover -s pruebas
 ```
 
 Las pruebas levantan el servicio en un hilo local y un LibreNMS falso en otro, usan un
