@@ -405,6 +405,17 @@ def elemento_coincide_indice(
     return True
 
 
+def clave_orden(elemento: dict) -> tuple[int, str, str]:
+    abierto = elemento.get("abierto")
+    codigo = elemento.get("codigo")
+    tiene_abierto = isinstance(abierto, str)
+    return (
+        1 if tiene_abierto else 0,
+        abierto if tiene_abierto else "",
+        codigo if isinstance(codigo, str) else "",
+    )
+
+
 def coincide_texto(elemento: dict, datos: dict, q: str) -> bool:
     aguja = q.casefold()
     for campo in ("codigo", "titulo"):
@@ -531,6 +542,7 @@ class Servicio:
             if filtros.q is not None and not coincide_texto(elemento, datos, filtros.q):
                 continue
             seleccionados.append(elemento)
+        seleccionados.sort(key=clave_orden, reverse=True)
         total = len(seleccionados)
         inicio = (filtros.pagina - 1) * filtros.por_pagina
         if inicio >= total:

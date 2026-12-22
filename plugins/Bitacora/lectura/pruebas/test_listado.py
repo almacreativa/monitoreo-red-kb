@@ -60,6 +60,23 @@ def _armar_almacen(raiz):
     return crear_almacen(raiz, indice=indice, incidentes=incidentes)
 
 
+_SIN_ABIERTO = object()
+
+
+def _armar_almacen_con_elementos(raiz, elementos):
+    indice = {}
+    incidentes = {}
+    for codigo, abierto in elementos:
+        elemento = elemento_basico(codigo)
+        if abierto is _SIN_ABIERTO:
+            del elemento["abierto"]
+        else:
+            elemento["abierto"] = abierto
+        indice[codigo] = elemento
+        incidentes[codigo] = incidente_basico(codigo)
+    return crear_almacen(raiz, indice=indice, incidentes=incidentes)
+
+
 class PruebasListado(unittest.TestCase):
     def _iniciar(self, raiz=None, **opciones):
         if raiz is None:
@@ -265,6 +282,86 @@ class PruebasListado(unittest.TestCase):
             datos["incidente"]["entradas"][0]["texto"],
             "Aviso de UPS en el nodo",
         )
+
+    def _iniciar_con_elementos(self, elementos):
+        temporal = tempfile.TemporaryDirectory()
+        self.addCleanup(temporal.cleanup)
+        raiz = _armar_almacen_con_elementos(Path(temporal.name), elementos)
+        return self._iniciar(raiz=raiz)
+
+    def test_listado_ordena_indice_desordenado_por_abierto_descendente(self):
+        base = self._iniciar_con_elementos(
+            [
+                ("INC-2026-002", "2026-03-10 12:00:00"),
+                ("INC-2026-004", "2026-04-01 08:00:00"),
+                ("INC-2026-001", "2026-03-01 10:00:00"),
+                ("INC-2026-003", "2026-05-08 09:30:00"),
+            ]
+        )
+        datos, codigos = self._pedir_codigos(base)
+        self.assertEqual(datos["total"], 4)
+        self.assertEqual(
+            codigos,
+            ["INC-2026-003", "INC-2026-004", "INC-2026-002", "INC-2026-001"],
+        )
+
+    def test_listado_desempata_por_codigo_descendente_con_mismo_abierto(self):
+        base = self._iniciar_con_elementos(
+            [
+                ("INC-2026-002", "2026-04-02 10:00:00"),
+                ("INC-2026-005", "2026-04-02 10:00:00"),
+            ]
+        )
+        datos, codigos = self._pedir_codigos(base)
+        self.assertEqual(datos["total"], 2)
+        self.assertEqual(codigos, ["INC-2026-005", "INC-2026-002"])
+
+    def test_listado_elemento_sin_abierto_de_tipo_texto_queda_ultimo(self):
+        base = self._iniciar_con_elementos(
+            [
+                ("INC-2026-005", "2026-03-05 10:00:00"),
+                ("INC-2026-008", _SIN_ABIERTO),
+                ("INC-2026-010", None),
+                ("INC-2026-001", "2026-03-01 10:00:00"),
+            ]
+        )
+        datos, codigos = self._pedir_codigos(base)
+        self.assertEqual(datos["total"], 4)
+        self.assertEqual(
+            codigos,
+            ["INC-2026-005", "INC-2026-001", "INC-2026-010", "INC-2026-008"],
+        )
+
+    def test_listado_paginacion_sobre_indice_desordenado_cubre_todo_una_vez(self):
+        base = self._iniciar_con_elementos(
+            [
+                ("INC-2026-002", "2026-03-10 10:00:00"),
+                ("INC-2026-050", "2026-05-01 10:00:00"),
+                ("INC-2026-001", "2026-03-01 10:00:00"),
+                ("INC-2026-040", "2026-04-01 10:00:00"),
+                ("INC-2026-030", "2026-03-30 10:00:00"),
+            ]
+        )
+        completo, codigos_completos = self._pedir_codigos(base, "?por_pagina=50")
+        self.assertEqual(
+            codigos_completos,
+            [
+                "INC-2026-050",
+                "INC-2026-040",
+                "INC-2026-030",
+                "INC-2026-002",
+                "INC-2026-001",
+            ],
+        )
+        union = []
+        for pagina in (1, 2, 3):
+            datos, codigos = self._pedir_codigos(
+                base, f"?por_pagina=2&pagina={pagina}"
+            )
+            self.assertEqual(datos["total"], completo["total"])
+            union.extend(codigos)
+        self.assertEqual(union, codigos_completos)
+        self.assertEqual(len(union), len(set(union)))
 
     def test_ficha_con_archivo_sin_entrada_en_indice_devuelve_resumen_null(self):
         temporal = tempfile.TemporaryDirectory()
