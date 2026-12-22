@@ -9,6 +9,9 @@ GET /api/v0/logs/eventlog) con el token en la cabecera X-Auth-Token.
 
 Configuración: BITACORA_URL y BITACORA_TOKEN en el entorno, o el archivo
 ~/.config/bitacora/config (CLAVE=valor; otra ruta con BITACORA_CONFIG).
+Opcional: BITACORA_API_URL (también API_URL en el archivo), URL base del
+servicio de lectura de Bitácora; si está configurada, listar y ver consultan
+el historial completo del almacén en vez del eventlog no purgado (~30 días).
 El token nunca se acepta por argumento.
 
 Salidas: 0 ok, 1 error, 2 uso, 3 espera agotada, 4 parcial.
@@ -31,7 +34,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-VERSION = "0.3.0"
+VERSION = "1.1.0"
 
 # Las 8 causas del plugin (clave => etiqueta), igual que Incidents::CAUSES.
 CAUSAS = {
@@ -52,6 +55,8 @@ TIMEOUT = 15.0
 LIMITE_EVENTLOG = 500
 INTERVALO_ESPERA = 2.0
 ESPERA_POR_DEFECTO = 180.0
+POR_PAGINA = 200
+TOPE_PAGINAS = 1000
 
 # Token conocido solo para redactar errores (nunca se imprime).
 _TOKEN_PARA_REDACTAR = None
@@ -110,13 +115,15 @@ def escribir(texto, stream=None):
 # ---------------------------------------------------------------------------
 
 class Configuracion:
-    def __init__(self, url, token):
+    def __init__(self, url, token, api_url=None):
         self.url = url
         self.token = token
+        self.api_url = api_url
 
 
 _CLAVES_URL = ("BITACORA_URL", "URL")
 _CLAVES_TOKEN = ("BITACORA_TOKEN", "TOKEN")
+_CLAVES_API_URL = ("BITACORA_API_URL", "API_URL")
 
 
 def _expandir_usuario(ruta, entorno):
@@ -177,7 +184,10 @@ def cargar_config(entorno=None):
 
     url_env = (entorno.get("BITACORA_URL") or "").strip()
     token_env = (entorno.get("BITACORA_TOKEN") or "").strip()
+    api_url_env = (entorno.get("BITACORA_API_URL") or "").strip()
 
+    # Con URL y token en el entorno no se lee el archivo (como en 1.0.0):
+    # BITACORA_API_URL sale entonces solo del entorno.
     archivo = {}
     if not (url_env and token_env):
         archivo = _leer_archivo_config(ruta, explicita=explicita)
@@ -194,6 +204,13 @@ def cargar_config(entorno=None):
             if archivo.get(clave):
                 token = archivo[clave].strip()
                 break
+    api_url = api_url_env
+    if not api_url:
+        for clave in _CLAVES_API_URL:
+            if archivo.get(clave):
+                api_url = archivo[clave].strip()
+                break
+    api_url = api_url or None
 
     if not url:
         raise ErrorBitacora(
@@ -207,7 +224,12 @@ def cargar_config(entorno=None):
     partes = urllib.parse.urlsplit(url)
     if partes.scheme not in ("http", "https") or not partes.hostname:
         raise ErrorBitacora("BITACORA_URL no es una URL http(s) válida")
-    return Configuracion(url, token)
+    if api_url:
+        api_url = api_url.rstrip("/")
+        partes_api = urllib.parse.urlsplit(api_url)
+        if partes_api.scheme not in ("http", "https") or not partes_api.hostname:
+            raise ErrorBitacora("BITACORA_API_URL no es una URL http(s) válida")
+    return Configuracion(url, token, api_url)
 
 
 def _token_conocido(entorno=None):
@@ -384,6 +406,168 @@ class ClienteHTTP:
         return self.post_json(ruta, cuerpo)
 
 
+class ErrorServicioNoDisponible(ErrorBitacora):
+    """El servicio de lectura no está disponible: se cae al eventlog."""
+
+
+class ErrorRespuestaServicio(ErrorBitacora):
+    """El servicio de lectura respondió un error HTTP que no habilita la caída."""
+
+    def __init__(self, estado, mensaje):
+        super().__init__(mensaje)
+        self.estado = estado
+
+
+class ClienteServicioLectura:
+    """Cliente del servicio de lectura bitacora-lectura (solo GET, token LibreNMS)."""
+
+    def __init__(self, config, timeout=None):
+        self.config = config
+        self.token = config.token
+        self.timeout = TIMEOUT if timeout is None else timeout
+        base = (config.api_url or "").rstrip("/")
+        self.base = base
+        self.origen = urllib.parse.urlsplit(base)
+        self.opener = urllib.request.build_opener(_ManejadorRedireccion(self.origen))
+
+    def _url(self, ruta, parametros=None):
+        url = self.base + ruta
+        if parametros:
+            limpios = {k: v for k, v in parametros.items() if v is not None}
+            if limpios:
+                url += "?" + urllib.parse.urlencode(limpios)
+        return url
+
+    @staticmethod
+    def _mensaje_cuerpo(bruto, alternativa=""):
+        if bruto:
+            try:
+                datos = json.loads(bruto.decode("utf-8"))
+            except (ValueError, UnicodeDecodeError):
+                datos = None
+            if isinstance(datos, dict):
+                for clave in ("error", "message"):
+                    if datos.get(clave):
+                        return str(datos[clave])
+            return una_linea(bruto[:160].decode("utf-8", "replace"))
+        return alternativa
+
+    def _error_http(self, estado, mensaje):
+        mensaje = una_linea(redactar(mensaje or "", self.token))
+        sufijo = (": " + mensaje) if mensaje else ""
+        if estado in (401, 403):
+            raise ErrorBitacora(
+                "El servicio de lectura rechazó el token (%d)%s" % (estado, sufijo)
+            )
+        if estado == 503:
+            raise ErrorServicioNoDisponible("HTTP 503%s" % sufijo)
+        raise ErrorRespuestaServicio(
+            estado, "El servicio de lectura respondió %d%s" % (estado, sufijo)
+        )
+
+    def _solicitar(self, ruta, parametros=None):
+        url = self._url(ruta, parametros)
+        headers = {
+            "X-Auth-Token": self.token,
+            "Accept": "application/json",
+            "User-Agent": "bitacora/%s" % VERSION,
+        }
+        peticion = urllib.request.Request(url, headers=headers, method="GET")
+        try:
+            with self.opener.open(peticion, timeout=self.timeout) as respuesta:
+                bruto = respuesta.read()
+                estado = getattr(respuesta, "status", 200)
+        except _RedireccionRechazada as e:
+            raise ErrorBitacora(redactar(e, self.token))
+        except urllib.error.HTTPError as e:
+            try:
+                cuerpo = e.read()
+            except Exception:
+                cuerpo = b""
+            finally:
+                try:
+                    e.close()
+                except Exception:
+                    pass
+            mensaje = self._mensaje_cuerpo(cuerpo, str(getattr(e, "reason", "error")))
+            return self._error_http(e.code, mensaje)
+        except urllib.error.URLError as e:
+            razon = getattr(e, "reason", e)
+            if isinstance(razon, (socket.timeout, TimeoutError)):
+                raise ErrorServicioNoDisponible(
+                    "tiempo de espera agotado (%g s)" % self.timeout
+                )
+            raise ErrorServicioNoDisponible(
+                redactar("error de conexión: %s" % razon, self.token)
+            )
+        except (socket.timeout, TimeoutError):
+            raise ErrorServicioNoDisponible(
+                "tiempo de espera agotado (%g s)" % self.timeout
+            )
+        except (http.client.HTTPException, OSError) as e:
+            raise ErrorServicioNoDisponible(redactar("error de conexión: %s" % e, self.token))
+
+        if estado != 200:
+            mensaje = self._mensaje_cuerpo(bruto, "respuesta inesperada")
+            return self._error_http(estado, mensaje)
+        if not bruto:
+            raise ErrorServicioNoDisponible("respuesta vacía")
+        try:
+            datos = json.loads(bruto.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            raise ErrorServicioNoDisponible("respuesta que no es JSON válido")
+        if not isinstance(datos, dict):
+            raise ErrorServicioNoDisponible("respuesta inesperada del servicio")
+        return datos
+
+    @staticmethod
+    def _avisos_de(datos):
+        avisos = datos.get("avisos")
+        if not isinstance(avisos, list):
+            return []
+        return [str(a) for a in avisos]
+
+    def listar_incidentes(self, todos=False):
+        pagina = 1
+        elementos = []
+        avisos = []
+        total = None
+        while pagina <= TOPE_PAGINAS:
+            parametros = {}
+            if not todos:
+                parametros["estado"] = "abierto"
+            parametros["por_pagina"] = POR_PAGINA
+            parametros["pagina"] = pagina
+            datos = self._solicitar("/incidentes", parametros)
+            avisos.extend(self._avisos_de(datos))
+            incidentes = datos.get("incidentes")
+            if not isinstance(incidentes, list):
+                raise ErrorServicioNoDisponible("respuesta inesperada del servicio")
+            if total is None:
+                try:
+                    total = int(datos.get("total"))
+                except (TypeError, ValueError):
+                    raise ErrorServicioNoDisponible("respuesta inesperada del servicio")
+                if total < 0:
+                    raise ErrorServicioNoDisponible("respuesta inesperada del servicio")
+            elementos.extend(incidentes)
+            if len(elementos) >= total or not incidentes:
+                break
+            pagina += 1
+        return elementos, avisos, total
+
+    def ver_incidente(self, codigo):
+        ruta = "/incidentes/" + urllib.parse.quote(codigo, safe="")
+        datos = self._solicitar(ruta)
+        archivo = datos.get("incidente")
+        resumen = datos.get("resumen")
+        if not isinstance(archivo, dict):
+            raise ErrorServicioNoDisponible("respuesta inesperada del servicio")
+        if resumen is not None and not isinstance(resumen, dict):
+            raise ErrorServicioNoDisponible("respuesta inesperada del servicio")
+        return archivo, resumen, self._avisos_de(datos)
+
+
 # ---------------------------------------------------------------------------
 # Texto, causas y claves
 # ---------------------------------------------------------------------------
@@ -543,6 +727,8 @@ def crear_parser():
             "Cliente remoto de Bitácora sobre la API nativa de LibreNMS. "
             "Configuración: BITACORA_URL y BITACORA_TOKEN, o el archivo "
             "~/.config/bitacora/config (CLAVE=valor; otra ruta con BITACORA_CONFIG). "
+            "Opcional: BITACORA_API_URL (o API_URL en el archivo), URL del servicio "
+            "de lectura; con ella listar y ver ven el historial completo del almacén. "
             "El token nunca se acepta por argumento. "
             "Salidas: 0 ok, 1 error, 2 uso, 3 espera agotada, 4 parcial."
         ),
@@ -609,10 +795,12 @@ def crear_parser():
 
     p_listar = sub.add_parser(
         "listar",
-        help="lista incidentes (reconstruidos desde el eventlog no purgado)",
+        help="lista incidentes (eventlog no purgado o servicio de lectura)",
         description=(
             "Lista incidentes reconstruidos desde el eventlog: solo lo no purgado (~30 días). "
-            "Por defecto muestra los abiertos; --todos incluye los cerrados."
+            "Con BITACORA_API_URL configurada consulta el servicio de lectura y ve el "
+            "historial completo del almacén. Por defecto muestra los abiertos; "
+            "--todos incluye los cerrados."
         ),
     )
     p_listar.add_argument("--todos", action="store_true", help="incluye también los incidentes cerrados")
@@ -620,10 +808,11 @@ def crear_parser():
 
     p_ver = sub.add_parser(
         "ver",
-        help="muestra un incidente (reconstruido desde el eventlog no purgado)",
+        help="muestra un incidente (eventlog no purgado o servicio de lectura)",
         description=(
             "Muestra el detalle de un incidente reconstruido desde el eventlog: "
-            "solo lo no purgado (~30 días)."
+            "solo lo no purgado (~30 días). Con BITACORA_API_URL configurada consulta "
+            "el servicio de lectura y ve el historial completo del almacén."
         ),
     )
     p_ver.add_argument("codigo", metavar="CODIGO", help="código INC-AAAA-NNN")
@@ -947,6 +1136,170 @@ def incidentes_desde_filas(filas):
     return resultado
 
 
+# ---------------------------------------------------------------------------
+# Datos del servicio de lectura: índice y archivo del incidente
+# ---------------------------------------------------------------------------
+
+def _normalizar_equipos_lista(valor):
+    equipos = []
+    if not isinstance(valor, list):
+        return equipos
+    for eq in valor:
+        if not isinstance(eq, dict):
+            continue
+        equipos.append({
+            "id": _a_entero(eq.get("id")),
+            "nombre": str(eq.get("nombre") or ""),
+        })
+    return equipos
+
+
+def _incidente_de_indice(elemento):
+    """Convierte un elemento del índice a la forma que produce _derivar_incidente."""
+    if not isinstance(elemento, dict):
+        raise ErrorServicioNoDisponible("respuesta inesperada del servicio")
+    intervalos = []
+    if isinstance(elemento.get("intervalos"), list):
+        for intervalo in elemento["intervalos"]:
+            if isinstance(intervalo, (list, tuple)) and len(intervalo) == 2:
+                intervalos.append([intervalo[0], intervalo[1]])
+    abierto = elemento.get("abierto")
+    abierto = str(abierto) if abierto is not None else ""
+    cerrado = elemento.get("cerrado")
+    cerrado = str(cerrado) if cerrado is not None else None
+    causa = elemento.get("causa")
+    causa = str(causa) if causa is not None else None
+    segundos = elemento.get("segundos")
+    if segundos is not None:
+        try:
+            segundos = int(segundos)
+        except (TypeError, ValueError):
+            segundos = None
+    try:
+        n_entradas = int(elemento.get("n_entradas"))
+    except (TypeError, ValueError):
+        n_entradas = 0
+    return {
+        "codigo": str(elemento.get("codigo") or ""),
+        "titulo": str(elemento.get("titulo") or ""),
+        "estado": "cerrado" if elemento.get("estado") == "cerrado" else "abierto",
+        "abierto": abierto,
+        "cerrado": cerrado,
+        "causa": causa,
+        "segundos": segundos,
+        "intervalos": intervalos,
+        "equipos": _normalizar_equipos_lista(elemento.get("equipos")),
+        "n_entradas": n_entradas,
+    }
+
+
+def _entrada_de_archivo(entrada):
+    eventos = entrada.get("eventos")
+    return {
+        "fecha": str(entrada.get("fecha") or ""),
+        "accion": str(entrada.get("accion") or ""),
+        "causa": entrada.get("causa"),
+        "texto": str(entrada.get("texto") or ""),
+        "usuario": str(entrada.get("usuario") or ""),
+        "clave": entrada.get("clave"),
+        "equipos": _normalizar_equipos_lista(entrada.get("equipos")),
+        "eventos": list(eventos) if isinstance(eventos, list) else [],
+    }
+
+
+def _derivar_de_archivo(codigo, archivo):
+    """Como Modelo::derivar del plugin, sobre las entradas de un archivo del almacén."""
+    crudas = archivo.get("entradas") if isinstance(archivo, dict) else None
+    if not isinstance(crudas, list):
+        crudas = []
+    con_orden = []
+    for indice, entrada in enumerate(crudas):
+        if not isinstance(entrada, dict):
+            continue
+        normalizada = _entrada_de_archivo(entrada)
+        registrada = str(entrada.get("registrada") or "")
+        con_orden.append((normalizada, registrada, indice))
+    con_orden.sort(key=lambda t: (
+        t[0]["fecha"], ORDEN_ACCION.get(t[0]["accion"], 3), t[1], t[2]
+    ))
+    entradas = [t[0] for t in con_orden]
+
+    primera = entradas[0] if entradas else None
+    abierto = None
+    titulo = ""
+    for entrada in entradas:
+        if entrada["accion"] == "apertura":
+            abierto = entrada["fecha"]
+            titulo = entrada["texto"]
+            break
+    if abierto is None and primera is not None:
+        abierto = primera["fecha"]
+        titulo = primera["texto"]
+
+    hay_apertura = any(e["accion"] == "apertura" for e in entradas)
+    abierto_ahora = (not hay_apertura) and abierto is not None
+    intervalos = [[abierto, None]] if abierto_ahora else []
+    causa = None
+    suma = 0
+    for entrada in entradas:
+        accion = entrada["accion"]
+        if accion == "apertura":
+            if not abierto_ahora:
+                abierto_ahora = True
+                intervalos.append([entrada["fecha"], None])
+        elif accion == "cierre":
+            causa = entrada["causa"]
+            if not abierto_ahora:
+                continue
+            posicion = len(intervalos) - 1
+            desde = intervalos[posicion][0]
+            hasta = entrada["fecha"]
+            intervalos[posicion][1] = hasta
+            suma += max(0, _segundos_entre(desde, hasta))
+            abierto_ahora = False
+    cerrado = bool(intervalos) and not abierto_ahora
+    cerrado_fecha = intervalos[-1][1] if cerrado else None
+    segundos = suma if cerrado else None
+
+    equipos = {}
+    for entrada in entradas:
+        for eq in entrada["equipos"]:
+            did = eq.get("id")
+            if did not in equipos:
+                equipos[did] = {"id": did, "nombre": ""}
+            if eq.get("nombre"):
+                equipos[did]["nombre"] = eq["nombre"]
+
+    return {
+        "codigo": codigo,
+        "titulo": titulo,
+        "estado": "cerrado" if cerrado else "abierto",
+        "abierto": abierto,
+        "cerrado": cerrado_fecha,
+        "causa": causa,
+        "segundos": segundos,
+        "intervalos": intervalos,
+        "equipos": list(equipos.values()),
+        "n_entradas": len(entradas),
+        "entradas": entradas,
+    }
+
+
+def _armar_incidente_ver(codigo, archivo, resumen):
+    derivado = _derivar_de_archivo(codigo, archivo)
+    if not isinstance(resumen, dict):
+        return derivado
+    base = _incidente_de_indice(resumen)
+    for campo in ("titulo", "estado", "abierto", "cerrado", "causa",
+                  "segundos", "intervalos", "equipos"):
+        if campo not in resumen:
+            base[campo] = derivado[campo]
+    base["codigo"] = codigo
+    base["n_entradas"] = len(derivado["entradas"])
+    base["entradas"] = derivado["entradas"]
+    return base
+
+
 def _ordenar_incidentes(lista):
     return sorted(lista, key=lambda i: (i.get("abierto") or "", i.get("codigo") or ""), reverse=True)
 
@@ -1016,7 +1369,10 @@ def _salida_ver(incidente):
     ))
     lineas.append("Entradas: %d" % incidente["n_entradas"])
     for numero, entrada in enumerate(incidente["entradas"], 1):
-        cabecera = "%4d. %s  %s" % (numero, entrada["fecha"], ACCIONES[entrada["accion"]])
+        accion = entrada["accion"]
+        cabecera = "%4d. %s  %s" % (
+            numero, entrada["fecha"], ACCIONES.get(accion, str(accion).upper())
+        )
         if entrada["accion"] == "cierre" and entrada.get("causa"):
             cabecera += " · causa: %s" % entrada["causa"]
         detalles = []
@@ -1321,9 +1677,56 @@ def cmd_estado(preparado, cliente, salida):
 
 AVISO_ALCANCE = ("Alcance: incidentes abiertos y lo que el eventlog de LibreNMS todavía no purgó "
                  "(30 días si no se cambió). El historial completo está en la página Bitácora.")
+AVISO_ALCANCE_SERVICIO = (
+    "Alcance: historial completo del almacén de Bitácora (servicio de lectura)."
+)
 
 
-def cmd_listar(args, cliente, salida, error=None):
+def _stream_error(error):
+    return sys.stderr if error is None else error
+
+
+def _avisar_caida_servicio(excepcion, error=None):
+    escribir_error(
+        "Servicio de lectura no disponible (%s); se usa el eventlog (~30 días)"
+        % excepcion.mensaje,
+        _TOKEN_PARA_REDACTAR,
+        _stream_error(error),
+    )
+
+
+def _emitir_avisos_servicio(avisos, error=None):
+    stream = _stream_error(error)
+    for aviso in avisos:
+        escribir_error(aviso, _TOKEN_PARA_REDACTAR, stream)
+
+
+def cmd_listar(args, cliente, salida, error=None, servicio=None):
+    if servicio is not None:
+        try:
+            elementos, avisos, _total = servicio.listar_incidentes(todos=args.todos)
+            lista = [_incidente_de_indice(elemento) for elemento in elementos]
+        except ErrorServicioNoDisponible as e:
+            _avisar_caida_servicio(e, error)
+        else:
+            escribir(AVISO_ALCANCE_SERVICIO, _stream_error(error))
+            _emitir_avisos_servicio(avisos, error)
+            lista = _ordenar_incidentes(lista)
+            if args.json:
+                datos = [
+                    {k: v for k, v in incidente.items() if k != "entradas"}
+                    for incidente in lista
+                ]
+                escribir(json.dumps(datos, ensure_ascii=False, indent=2), salida)
+                return EXITO
+            if not lista:
+                if args.todos:
+                    escribir("No hay incidentes en el almacén de Bitácora.", salida)
+                else:
+                    escribir("No hay incidentes abiertos en el almacén de Bitácora.", salida)
+                return EXITO
+            escribir("\n".join(_linea_listado(i) for i in lista), salida)
+            return EXITO
     filas = obtener_todos_los_logs(cliente)
     incidentes = incidentes_desde_filas(filas)
     escribir(AVISO_ALCANCE, sys.stderr if error is None else error)
@@ -1348,8 +1751,25 @@ def cmd_listar(args, cliente, salida, error=None):
     return EXITO
 
 
-def cmd_ver(preparado, cliente, salida):
+def cmd_ver(preparado, cliente, salida, servicio=None, error=None):
     codigo = preparado["codigo"]
+    if servicio is not None:
+        try:
+            archivo, resumen, avisos = servicio.ver_incidente(codigo)
+            incidente = _armar_incidente_ver(codigo, archivo, resumen)
+        except ErrorServicioNoDisponible as e:
+            _avisar_caida_servicio(e, error)
+        except ErrorRespuestaServicio as e:
+            if e.estado == 404:
+                raise ErrorBitacora("No se encontró %s en el almacén" % codigo)
+            raise
+        else:
+            _emitir_avisos_servicio(avisos, error)
+            if preparado.get("json"):
+                escribir(json.dumps(incidente, ensure_ascii=False, indent=2), salida)
+            else:
+                escribir(_salida_ver(incidente), salida)
+            return EXITO
     filas = obtener_todos_los_logs(cliente)
     incidentes = incidentes_desde_filas(filas)
     incidente = incidentes.get(codigo)
@@ -1365,7 +1785,7 @@ def cmd_ver(preparado, cliente, salida):
 
 
 def main(argv=None, entorno=None, entrada=None, salida=None, error=None,
-         reloj=None, dormir=None):
+         reloj=None, dormir=None, timeout_servicio=None):
     entorno = os.environ if entorno is None else entorno
     entrada = sys.stdin if entrada is None else entrada
     salida = sys.stdout if salida is None else salida
@@ -1387,7 +1807,10 @@ def main(argv=None, entorno=None, entrada=None, salida=None, error=None,
         token = config.token
         _TOKEN_PARA_REDACTAR = token
         cliente = ClienteHTTP(config)
-        return ejecutar(args, preparado, cliente, salida, reloj, dormir, error)
+        servicio = None
+        if config.api_url:
+            servicio = ClienteServicioLectura(config, timeout=timeout_servicio)
+        return ejecutar(args, preparado, cliente, salida, reloj, dormir, error, servicio)
     except ErrorBitacora as e:
         escribir_error(e.mensaje, token, error)
         return e.codigo
@@ -1401,11 +1824,11 @@ def main(argv=None, entorno=None, entrada=None, salida=None, error=None,
         return ERROR
 
 
-def ejecutar(args, preparado, cliente, salida, reloj, dormir, error=None):
+def ejecutar(args, preparado, cliente, salida, reloj, dormir, error=None, servicio=None):
     if args.comando == "listar":
-        return cmd_listar(args, cliente, salida, error)
+        return cmd_listar(args, cliente, salida, error, servicio)
     if args.comando == "ver":
-        return cmd_ver(preparado, cliente, salida)
+        return cmd_ver(preparado, cliente, salida, servicio, error)
     if args.comando == "abrir":
         return cmd_abrir(preparado, cliente, salida, reloj, dormir)
     if args.comando == "nota":
