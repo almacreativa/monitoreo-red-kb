@@ -1,4 +1,4 @@
-# Plugin local "Bitácora" para LibreNMS — 1.0.0
+# Plugin local "Bitácora" para LibreNMS — 1.1.0
 
 Bitácora de incidencias **dentro de LibreNMS**, sin tablas propias ni plataforma externa.
 
@@ -46,6 +46,9 @@ bitacora listar; bitacora ver INC-2026-012
 - El usuario del token necesita poder registrar. Si no puede, LibreNMS acepta el envío pero la Bitácora lo rechaza: queda a la vista en la página y `ver` no lo muestra.
 - `listar` y `ver` leen el eventlog: alcanzan lo que LibreNMS todavía no purgó (30 días de fábrica). Los incidentes **abiertos** aparecen siempre: si la purga se lleva
   la apertura, la sincronización la vuelve a escribir con su fecha original (las notas viejas, no). El historial completo está en la página.
+- **Historial completo desde otra máquina (1.1.0):** si está instalado el servicio de lectura (ver abajo), agregar `BITACORA_API_URL=http://librenms.ejemplo.test:8022`
+  al archivo (o al entorno). `listar` y `ver` leen entonces el almacén completo con el mismo token. Si el servicio rechaza el token (401/403) es un error y no
+  se usa el eventlog; si el servicio no responde, se avisa por stderr y se usa el eventlog como antes. `abrir`, `nota` y `cerrar` no cambian.
 
 **Tokens.** Cada máquina usa el suyo: así se revoca uno sin cortar al resto. Las entradas quedan a nombre del usuario dueño del token.
 - Crear: con la sesión de ese usuario, menú del engranaje → *API* → *API Tokens* (requiere el permiso `api.access`); o en el servidor, `lnms api:token-create USUARIO --name=bitacora-taller`.
@@ -55,6 +58,10 @@ bitacora listar; bitacora ver INC-2026-012
 
 **Sin el cliente:** `POST /api/v0/devices/{equipo}/eventlog` con `{"type":"incidencia","reference":"NUEVO","text":"[APERTURA #clave-unica] texto"}`. Con la misma clave en varios
 equipos es un solo incidente; después, `reference` pasa a tener el código. Notas y cierres: `[NOTA] …`, `[CIERRE · causa: fibra] …` con `reference` = código.
+
+**Servicio de lectura (opcional, 1.1.0):** `lectura/servicio.py` expone el almacén por HTTP, solo lectura, con el token de la API de LibreNMS. Autoriza consultando
+`GET /api/v0/pollers` con ese token: pasan `admin` y `global-read`; `user` recibe 403. Va en un contenedor aparte con el almacén montado en solo lectura y el
+puerto publicado solo en una IP interna. Detalles y despliegue: [`lectura/README.md`](lectura/README.md); motivos: [`docs/ADR-002-api-lectura.md`](docs/ADR-002-api-lectura.md).
 
 **Sincronización periódica:** la página incorpora lo nuevo al abrirse. Para no depender de eso, correr `cli/sincronizar.php` cada 1–5 minutos (cron, systemd, Dagu…).
 
@@ -84,13 +91,16 @@ php $P/borrar.php INC-2026-010 --confirmar    # solo para pruebas: el código no
 retrocede. Un archivo dañado no rompe la página: se avisa, no se sobrescribe, y se restaura desde el respaldo.
 
 ## Desarrollo
-Pruebas sin LibreNMS ni base: `php pruebas/correr.php [filtro]` y `python3 -m unittest discover -s cliente/pruebas`.
+Pruebas sin LibreNMS ni base: `php pruebas/correr.php [filtro]`, `python3 -m unittest discover -s cliente/pruebas` y `python3 -B -m unittest discover -s lectura/pruebas`.
+- `lectura/` no puede tener archivos `.php`: esa carpeta queda dentro del plugin montado en LibreNMS.
 - En la raíz del plugin **toda clase debe ser un hook**: cualquier otra rompe toda la interfaz. Lo demás va en subcarpetas.
 - Una excepción en un hook **desactiva el plugin** (`lnms plugin:enable Bitacora` lo reactiva). Un error en `menu.blade.php` rompe todas las páginas.
 - La página de un plugin v2 solo acepta GET. Para registrar se usa la ruta estándar de plugins v1 (`POST plugin/v1/Bitacora`), que incluye `ruta/Bitacora.inc.php` con sesión y CSRF.
 - LibreNMS pone `<base href="/">`: usar siempre `url()`.
 
 ## Versiones
+- **1.1.0 (2026-12):** servicio de lectura `lectura/servicio.py` (historial completo por HTTP, solo lectura, autorizado por `GET /api/v0/pollers`); el cliente
+  lo usa para `listar` y `ver` si se configura `BITACORA_API_URL`. El código PHP del plugin no cambia (las vistas siguen diciendo 1.0.0).
 - **1.0.0 (2026-12):** primera versión estable. La recuperación de una alerta asociada por código se suma aunque LibreNMS ya haya vaciado la nota; un UnAck no asocia.
 - **0.5.0 (2026-12):** operadores que no son administradores; alertas asociadas por el código en la nota del Ack.
 - **0.4.0 (2026-12):** pantalla de reportes con filtro de fechas y descarga en CSV; los incidentes abiertos siguen visibles para el cliente aunque el eventlog se purgue.

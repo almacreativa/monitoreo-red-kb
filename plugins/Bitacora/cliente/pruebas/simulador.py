@@ -40,6 +40,10 @@ class LibreNMSFalso:
     def cerrar(self):
         self.servidor.cerrar()
 
+    @property
+    def peticiones(self):
+        return self.servidor.peticiones
+
     # -- utilidades ---------------------------------------------------------
 
     def _resolver_dispositivo(self, referencia):
@@ -166,3 +170,93 @@ class LibreNMSFalso:
             inicio, limite = 0, 50
         recorte = filas[inicio:inicio + limite]
         return 200, {"status": "ok", "logs": recorte, "count": len(recorte), "total": total}
+
+
+class ServicioLecturaFalso:
+    """Simulador mínimo del servicio de lectura bitacora-lectura (contrato de T-05)."""
+
+    def __init__(self, token_esperado=TOKEN_SIMULADO, avisos=None):
+        self.servidor = ayuda.ServidorFalso()
+        self.url = self.servidor.url
+        self.token_esperado = token_esperado
+        self.avisos = list(avisos or [])
+        self.indice = {}
+        self.archivos = {}
+        self.forzar = None
+        self.servidor.responder = self._responder
+
+    def cerrar(self):
+        self.servidor.cerrar()
+
+    @property
+    def peticiones(self):
+        return self.servidor.peticiones
+
+    def agregar(self, elemento, entradas=None, extra=None):
+        codigo = elemento["codigo"]
+        self.indice[codigo] = dict(elemento)
+        archivo = {
+            "esquema": 1,
+            "codigo": codigo,
+            "rev": 1,
+            "entradas": list(entradas or []),
+            "alertas": None,
+        }
+        if extra:
+            archivo.update(extra)
+        self.archivos[codigo] = archivo
+        return self.indice[codigo]
+
+    def _ordenados(self):
+        return sorted(
+            self.indice.values(),
+            key=lambda e: (e.get("abierto") or "", e.get("codigo") or ""),
+            reverse=True,
+        )
+
+    def _get_incidentes(self, params):
+        if "pagina" in params and not params["pagina"].isdigit():
+            return 400, {"error": "pagina inválida"}
+        try:
+            pagina = int(params.get("pagina") or 1)
+            por_pagina = int(params.get("por_pagina") or 50)
+        except ValueError:
+            return 400, {"error": "parámetros de paginación inválidos"}
+        if pagina < 1 or not (1 <= por_pagina <= 200):
+            return 400, {"error": "parámetros de paginación inválidos"}
+        elementos = self._ordenados()
+        estado = params.get("estado")
+        if estado is not None:
+            if estado not in ("abierto", "cerrado"):
+                return 400, {"error": "estado inválido"}
+            elementos = [e for e in elementos if e.get("estado") == estado]
+        inicio = (pagina - 1) * por_pagina
+        recorte = elementos[inicio:inicio + por_pagina]
+        return 200, {
+            "total": len(elementos),
+            "pagina": pagina,
+            "por_pagina": por_pagina,
+            "incidentes": recorte,
+            "avisos": list(self.avisos),
+        }
+
+    def _responder(self, metodo, ruta, params, cuerpo, cabeceras):
+        if self.forzar is not None:
+            forzada = self.forzar(metodo, ruta, params, cabeceras)
+            if forzada is not None:
+                return forzada
+        if self.token_esperado and cabeceras.get("x-auth-token") != self.token_esperado:
+            return 401, {"error": "Token inválido"}
+        if metodo != "GET":
+            return 405, {"error": "método no permitido"}
+        if ruta == "/incidentes":
+            return self._get_incidentes(params)
+        if ruta.startswith("/incidentes/"):
+            codigo = ruta[len("/incidentes/"):]
+            if codigo not in self.archivos:
+                return 404, {"error": "No se encontró %s en el almacén" % codigo}
+            return 200, {
+                "incidente": self.archivos[codigo],
+                "resumen": self.indice.get(codigo),
+            }
+        return 404, {"error": "ruta desconocida"}

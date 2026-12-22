@@ -226,7 +226,7 @@ class PruebaAyudaYVersion(unittest.TestCase):
     def test_version(self):
         r = ayuda.ejecutar_cliente(["--version"])
         self.assertEqual(r.returncode, 0)
-        self.assertEqual(r.stdout.strip(), "bitacora 0.3.0")
+        self.assertEqual(r.stdout.strip(), "bitacora 1.1.0")
 
     def test_ayuda_en_espanol(self):
         r = ayuda.ejecutar_cliente(["--help"])
