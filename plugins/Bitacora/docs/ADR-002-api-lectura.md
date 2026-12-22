@@ -40,5 +40,10 @@ token inexistente 401 (`ping` dio 200 a los tres roles).
 - Un rol personalizado con `poller.view`, `poller.update` o `poller.delete` también puede leer la bitácora por esta API.
 - La autorización depende de la policy de pollers de LibreNMS: revisarla en cada actualización de LibreNMS
   (`routes/api.php`, `app/Policies/PollerPolicy.php`, `Gate::before` en `AppServiceProvider`).
+- **Límite conocido: sin tope de conexiones ni de intentos.** Cada token bien formado y distinto genera una consulta a LibreNMS (la caché solo ayuda con tokens
+  repetidos). Lo acota que el servicio escuche solo en una red interna; si alguna vez se expone más, poner delante un proxy con límite de tasa.
+- **`/salud` responde sin token, a propósito:** solo dice `{"ok": true|false}` (si el índice se puede leer), sin datos, para el healthcheck del contenedor.
+- El listado sale ordenado por `abierto` descendente y después `codigo` descendente (el mismo criterio del plugin), sin depender del orden de `indice.json`:
+  la paginación lo necesita.
 - Si LibreNMS agrega un endpoint tipo `/api/v0/me` o permisos por ruta para `global-read`, conviene cambiar a ese mecanismo.
 - El cliente usa el servicio si se configura `BITACORA_API_URL`; si no, sigue leyendo el eventlog como antes.
